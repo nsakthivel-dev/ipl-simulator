@@ -9,3 +9,7 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: ASSET_BASE_URL
+        value: https://wicshuuhsjgdgxynaicm.supabase.co/storage/v1/object/public/ipl-assets
+      - key: VITE_ASSET_BASE_URL
+        value: https://wicshuuhsjgdgxynaicm.supabase.co/storage/v1/object/public/ipl-assets

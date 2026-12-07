@@ -44,6 +44,12 @@ export interface FranchiseConfig {
   };
 }
 
+export const FRANCHISE_ASSET_BASE = (
+  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_ASSET_BASE_URL) ||
+  (typeof process !== 'undefined' ? process.env?.ASSET_BASE_URL : '') ||
+  '/assets/auction-import'
+).replace(/\/+$/, '');
+
 export const FRANCHISES: FranchiseConfig[] = [
   {
     id: 'franchise-che',
@@ -62,7 +68,7 @@ export const FRANCHISES: FranchiseConfig[] = [
     boundaryDimensions: { straight: 74, square: 68, label: 'Medium' },
     aiPersonality: 'spin-focused',
     assets: {
-      logo: '/assets/auction-import/teams/CT.png',
+      logo: `${FRANCHISE_ASSET_BASE}/teams/CT.png`,
       mascot: '/assets/mascots/che-mascot.svg',
       jersey: '/assets/jerseys/che-jersey.svg',
       banner: '/assets/teams/che-banner.svg',
@@ -86,7 +92,7 @@ export const FRANCHISES: FranchiseConfig[] = [
     boundaryDimensions: { straight: 69, square: 64, label: 'Small' },
     aiPersonality: 'aggressive',
     assets: {
-      logo: '/assets/auction-import/teams/MP.png',
+      logo: `${FRANCHISE_ASSET_BASE}/teams/MP.png`,
       mascot: '/assets/mascots/mum-mascot.svg',
       jersey: '/assets/jerseys/mum-jersey.svg',
       banner: '/assets/teams/mum-banner.svg',
@@ -110,7 +116,7 @@ export const FRANCHISES: FranchiseConfig[] = [
     boundaryDimensions: { straight: 66, square: 62, label: 'Small' },
     aiPersonality: 'aggressive',
     assets: {
-      logo: '/assets/auction-import/teams/BV.png',
+      logo: `${FRANCHISE_ASSET_BASE}/teams/BV.png`,
       mascot: '/assets/mascots/blr-mascot.svg',
       jersey: '/assets/jerseys/blr-jersey.svg',
       banner: '/assets/teams/blr-banner.svg',
@@ -134,7 +140,7 @@ export const FRANCHISES: FranchiseConfig[] = [
     boundaryDimensions: { straight: 75, square: 70, label: 'Large' },
     aiPersonality: 'balanced',
     assets: {
-      logo: '/assets/auction-import/teams/KE.png',
+      logo: `${FRANCHISE_ASSET_BASE}/teams/KE.png`,
       mascot: '/assets/mascots/kol-mascot.svg',
       jersey: '/assets/jerseys/kol-jersey.svg',
       banner: '/assets/teams/kol-banner.svg',
@@ -158,7 +164,7 @@ export const FRANCHISES: FranchiseConfig[] = [
     boundaryDimensions: { straight: 76, square: 71, label: 'Large' },
     aiPersonality: 'pace-focused',
     assets: {
-      logo: '/assets/auction-import/teams/FH.png',
+      logo: `${FRANCHISE_ASSET_BASE}/teams/FH.png`,
       mascot: '/assets/mascots/hyd-mascot.svg',
       jersey: '/assets/jerseys/hyd-jersey.svg',
       banner: '/assets/teams/hyd-banner.svg',
@@ -182,7 +188,7 @@ export const FRANCHISES: FranchiseConfig[] = [
     boundaryDimensions: { straight: 77, square: 72, label: 'Large' },
     aiPersonality: 'youth-focused',
     assets: {
-      logo: '/assets/auction-import/teams/RD.png',
+      logo: `${FRANCHISE_ASSET_BASE}/teams/RD.png`,
       mascot: '/assets/mascots/raj-mascot.svg',
       jersey: '/assets/jerseys/raj-jersey.svg',
       banner: '/assets/teams/raj-banner.svg',
@@ -206,7 +212,7 @@ export const FRANCHISES: FranchiseConfig[] = [
     boundaryDimensions: { straight: 70, square: 65, label: 'Medium' },
     aiPersonality: 'balanced',
     assets: {
-      logo: '/assets/auction-import/teams/DD.png',
+      logo: `${FRANCHISE_ASSET_BASE}/teams/DD.png`,
       mascot: '/assets/mascots/del-mascot.svg',
       jersey: '/assets/jerseys/del-jersey.svg',
       banner: '/assets/teams/del-banner.svg',
@@ -230,7 +236,7 @@ export const FRANCHISES: FranchiseConfig[] = [
     boundaryDimensions: { straight: 73, square: 68, label: 'Medium' },
     aiPersonality: 'pace-focused',
     assets: {
-      logo: '/assets/auction-import/teams/PP.png',
+      logo: `${FRANCHISE_ASSET_BASE}/teams/PP.png`,
       mascot: '/assets/mascots/pun-mascot.svg',
       jersey: '/assets/jerseys/pun-jersey.svg',
       banner: '/assets/teams/pun-banner.svg',
@@ -254,7 +260,7 @@ export const FRANCHISES: FranchiseConfig[] = [
     boundaryDimensions: { straight: 78, square: 74, label: 'Large' },
     aiPersonality: 'defensive',
     assets: {
-      logo: '/assets/auction-import/teams/GG.png',
+      logo: `${FRANCHISE_ASSET_BASE}/teams/GG.png`,
       mascot: '/assets/mascots/guj-mascot.svg',
       jersey: '/assets/jerseys/guj-jersey.svg',
       banner: '/assets/teams/guj-banner.svg',
@@ -278,7 +284,7 @@ export const FRANCHISES: FranchiseConfig[] = [
     boundaryDimensions: { straight: 75, square: 70, label: 'Large' },
     aiPersonality: 'defensive',
     assets: {
-      logo: '/assets/auction-import/teams/LL.png',
+      logo: `${FRANCHISE_ASSET_BASE}/teams/LL.png`,
       mascot: '/assets/mascots/lko-mascot.svg',
       jersey: '/assets/jerseys/lko-jersey.svg',
       banner: '/assets/teams/lko-banner.svg',
