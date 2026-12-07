@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: ipl-cricket-strategy
+    runtime: node
+    plan: starter
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
