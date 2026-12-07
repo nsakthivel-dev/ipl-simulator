@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+        <rect width="120" height="120" rx="18" fill="#0F172A"/>
+        <path d="M36 26 H84 V52 C84 70 60 80 60 80 C60 80 36 70 36 52 Z" fill="#FACC15"/>
+        <rect x="55" y="78" width="10" height="16" fill="#FACC15"/>
+        <rect x="42" y="94" width="36" height="10" rx="3" fill="#CBD5E1"/>
+        <text x="60" y="114" text-anchor="middle" font-family="Inter,sans-serif" font-weight="800" font-size="9" fill="#94A3B8">IPL CUP</text>
+      </svg>

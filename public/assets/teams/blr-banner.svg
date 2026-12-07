@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 200">
+      <defs>
+        <linearGradient id="b-blr" x1="0" y1="0" x2="1" y2="0.4">
+          <stop offset="0%" stop-color="#111827"/>
+          <stop offset="65%" stop-color="#0B1120"/>
+          <stop offset="100%" stop-color="#DC2626" stop-opacity="0.35"/>
+        </linearGradient>
+      </defs>
+      <rect width="800" height="200" rx="16" fill="url(#b-blr)"/>
+      <path d="M0 175 L800 120 L800 200 L0 200 Z" fill="#DC2626" opacity="0.14"/>
+      <path d="M0 190 L800 155 L800 200 L0 200 Z" fill="#FACC15" opacity="0.18"/>
+      <rect x="28" y="32" width="6" height="136" rx="3" fill="#DC2626"/>
+      <text x="54" y="86" font-family="Inter,system-ui,sans-serif" font-weight="900" font-size="38" fill="#F8FAFC">BENGALURU VIPERS</text>
+      <text x="54" y="122" font-family="Inter,system-ui,sans-serif" font-weight="600" font-size="17" fill="#FACC15">Strike Without Warning • Garden City Oval</text>
+      <g transform="translate(650, 40)"><path d="M38 78 Q42 38 60 32 Q78 38 82 78 Q70 62 60 82 Q50 62 38 78 Z" fill="#DC2626" stroke="#FACC15" stroke-width="2.5"/></g>
+    </svg>

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 160">
+      <path d="M44 20 L20 40 L32 64 L44 56 V142 H96 V56 L108 64 L120 40 L96 20 L82 28 C75 34 65 34 58 28 Z" fill="#0F172A" stroke="#0284C7" stroke-width="3"/>
+      <path d="M44 56 L70 74 L96 56 V92 L70 110 L44 92 Z" fill="#0284C7" opacity="0.9"/>
+      <path d="M58 28 C65 36 75 36 82 28" fill="none" stroke="#EF4444" stroke-width="3"/>
+      <text x="70" y="88" text-anchor="middle" font-family="Inter,system-ui,sans-serif" font-weight="900" font-size="14" fill="#090D16">DEL</text>
+      <rect x="52" y="114" width="36" height="4" rx="2" fill="#EF4444"/>
+    </svg>

@@ -1,0 +1,426 @@
+import { Router } from 'express';
+import crypto from 'crypto';
+import { z } from 'zod';
+import { eq, and, asc, desc } from 'drizzle-orm';
+import { getDb } from '../db/index.js';
+import {
+  leagues,
+  leagueParticipants,
+  leagueInvitations,
+  fixtures,
+  matchConditions,
+  pointsTables,
+  playerSeasonStats,
+  players,
+  awards,
+  seasonHistory,
+  playingXis,
+  matchTactics,
+  squads,
+  squadPlayers,
+  auctionGameIntegrations,
+  auctionParticipantMappings,
+} from '../db/schema.js';
+import { FRANCHISES, FRANCHISE_BY_ID } from '../../shared/franchises.js';
+import { requireAuth } from '../middleware/auth.js';
+import {
+  createLeague,
+  getSquadPlayersForFranchise,
+  joinLeague,
+  savePlayingXIAndTactics,
+  startMultiplayerLeague,
+} from '../services/leagueService.js';
+import {
+  simulateAllAvailableAIMatches,
+  simulateSingleAIFixture,
+  simulateToUserNextMatch,
+} from '../services/matchService.js';
+import { enrichFixturesWithWaitingInfo } from '../services/fixtureEligibility.js';
+
+export const leaguesRouter = Router();
+
+leaguesRouter.get('/franchises', (_req, res) => {
+  res.json({ franchises: FRANCHISES });
+});
+
+leaguesRouter.get('/', requireAuth, async (req, res) => {
+  const db = await getDb();
+  const myParts = await db
+    .select()
+    .from(leagueParticipants)
+    .where(eq(leagueParticipants.userId, req.user!.id));
+
+  const results = [];
+  for (const part of myParts) {
+    const ls = await db.select().from(leagues).where(eq(leagues.id, part.leagueId));
+    if (ls[0]) {
+      results.push({
+        ...ls[0],
+        myFranchiseId: part.franchiseId,
+        myDisplayName: part.displayName,
+        isHost: ls[0].hostUserId === req.user!.id,
+      });
+    }
+  }
+  res.json({ leagues: results });
+});
+
+leaguesRouter.post('/', requireAuth, async (req, res) => {
+  const schema = z.object({
+    name: z.string().min(2).max(80),
+    seasonName: z.string().min(2).max(60).optional(),
+    mode: z.enum(['single_player', 'multiplayer_async', 'multiplayer_live']),
+    franchiseId: z.string().min(1),
+    displayName: z.string().min(2).max(50).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid league creation payload' });
+    return;
+  }
+
+  try {
+    const result = await createLeague({
+      userId: req.user!.id,
+      displayName: parsed.data.displayName || req.user!.displayName,
+      name: parsed.data.name,
+      seasonName: parsed.data.seasonName,
+      mode: parsed.data.mode,
+      franchiseId: parsed.data.franchiseId,
+    });
+    res.status(201).json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+leaguesRouter.post('/join', requireAuth, async (req, res) => {
+  const schema = z.object({
+    roomCode: z.string().optional(),
+    inviteToken: z.string().optional(),
+    franchiseId: z.string().min(1),
+    displayName: z.string().min(2).max(50),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid join payload' });
+    return;
+  }
+  try {
+    const result = await joinLeague({
+      userId: req.user!.id,
+      displayName: parsed.data.displayName,
+      franchiseId: parsed.data.franchiseId,
+      roomCode: parsed.data.roomCode,
+      inviteToken: parsed.data.inviteToken,
+    });
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+leaguesRouter.get('/invite/:token', async (req, res) => {
+  const db = await getDb();
+  const invs = await db
+    .select()
+    .from(leagueInvitations)
+    .where(eq(leagueInvitations.token, String(req.params.token)));
+  const inv = invs[0];
+  if (!inv || inv.expiresAt < new Date()) {
+    res.status(404).json({ error: 'Invitation not found or expired' });
+    return;
+  }
+  const ls = await db.select().from(leagues).where(eq(leagues.id, inv.leagueId));
+  const parts = await db
+    .select()
+    .from(leagueParticipants)
+    .where(eq(leagueParticipants.leagueId, inv.leagueId));
+  res.json({
+    league: ls[0],
+    takenFranchises: parts.map((p) => p.franchiseId),
+    participants: parts,
+  });
+});
+
+leaguesRouter.get('/:leagueId', requireAuth, async (req, res) => {
+  const db = await getDb();
+  const ls = await db.select().from(leagues).where(eq(leagues.id, String(req.params.leagueId)));
+  const league = ls[0];
+  if (!league) {
+    res.status(404).json({ error: 'League not found' });
+    return;
+  }
+  const participants = await db
+    .select()
+    .from(leagueParticipants)
+    .where(eq(leagueParticipants.leagueId, league.id));
+  const invs = await db
+    .select()
+    .from(leagueInvitations)
+    .where(eq(leagueInvitations.leagueId, league.id));
+  const standings = await db
+    .select()
+    .from(pointsTables)
+    .where(eq(pointsTables.leagueId, league.id))
+    .orderBy(desc(pointsTables.points), desc(pointsTables.nrr), desc(pointsTables.won));
+
+  const allFx = await enrichFixturesWithWaitingInfo(league.id);
+
+  const myPart = participants.find((p) => p.userId === req.user!.id);
+
+  // Check if this league was imported from an Auction
+  const integRows = await db
+    .select()
+    .from(auctionGameIntegrations)
+    .where(eq(auctionGameIntegrations.cricketLeagueId, league.id));
+  const auctionIntegration = integRows[0] || null;
+  let pendingAuctionParticipants: Array<{
+    id: string;
+    displayName: string;
+    franchiseId: string;
+    isHost: boolean;
+    invitationStatus: string;
+  }> = [];
+  if (auctionIntegration) {
+    const mappings = await db
+      .select()
+      .from(auctionParticipantMappings)
+      .where(eq(auctionParticipantMappings.integrationId, auctionIntegration.id));
+    pendingAuctionParticipants = mappings
+      .filter((m) => m.invitationStatus !== 'JOINED')
+      .map((m) => ({
+        id: m.id,
+        displayName: m.displayName,
+        franchiseId: m.franchiseId,
+        isHost: m.isHost,
+        invitationStatus: m.invitationStatus,
+      }));
+  }
+
+  res.json({
+    league,
+    participants,
+    pendingAuctionParticipants,
+    auctionIntegration: auctionIntegration
+      ? {
+          id: auctionIntegration.id,
+          auctionRoomId: auctionIntegration.auctionRoomId,
+          importStatus: auctionIntegration.importStatus,
+          missingPlayerReport: auctionIntegration.missingPlayerReport,
+        }
+      : null,
+    invitation: invs[0] || null,
+    standings,
+    fixtures: allFx,
+    myFranchiseId: myPart?.franchiseId ?? null,
+    isHost: league.hostUserId === req.user!.id,
+  });
+});
+
+leaguesRouter.get('/:leagueId/squads', requireAuth, async (req, res) => {
+  const leagueId = String(req.params.leagueId);
+  const allSquads = [];
+  for (const f of FRANCHISES) {
+    try {
+      const sq = await getSquadPlayersForFranchise(leagueId, f.id);
+      allSquads.push({
+        franchise: f,
+        squadId: sq.squadId,
+        players: sq.players,
+      });
+    } catch {
+      // Skip if not initialized
+    }
+  }
+  res.json({ squads: allSquads });
+});
+
+leaguesRouter.post('/:leagueId/ready', requireAuth, async (req, res) => {
+  const db = await getDb();
+  const parts = await db
+    .select()
+    .from(leagueParticipants)
+    .where(and(eq(leagueParticipants.leagueId, String(req.params.leagueId)), eq(leagueParticipants.userId, req.user!.id)));
+  const p = parts[0];
+  if (!p) {
+    res.status(403).json({ error: 'Not a participant' });
+    return;
+  }
+  const nextReady = typeof req.body.isReady === 'boolean' ? req.body.isReady : !p.isReady;
+  await db.update(leagueParticipants).set({ isReady: nextReady }).where(eq(leagueParticipants.id, p.id));
+  res.json({ isReady: nextReady });
+});
+
+leaguesRouter.post('/:leagueId/start', requireAuth, async (req, res) => {
+  try {
+    const result = await startMultiplayerLeague(String(req.params.leagueId), req.user!.id);
+    res.json(result);
+  } catch (err: any) {
+    res.status(403).json({ error: err.message });
+  }
+});
+
+leaguesRouter.post('/:leagueId/invite', requireAuth, async (req, res) => {
+  const db = await getDb();
+  const token = crypto.randomBytes(12).toString('hex');
+  await db.insert(leagueInvitations).values({
+    id: `inv_${crypto.randomUUID()}`,
+    leagueId: String(req.params.leagueId),
+    token,
+    createdByUserId: req.user!.id,
+    maxUses: 10,
+    usesCount: 0,
+    expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+  });
+  res.json({ token });
+});
+
+leaguesRouter.get('/:leagueId/squad/:franchiseId', requireAuth, async (req, res) => {
+  try {
+    const data = await getSquadPlayersForFranchise(String(req.params.leagueId), String(req.params.franchiseId));
+    res.json({
+      franchise: FRANCHISE_BY_ID[String(req.params.franchiseId)],
+      ...data,
+    });
+  } catch (err: any) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+leaguesRouter.post('/:leagueId/squad/:franchiseId/xi', requireAuth, async (req, res) => {
+  const schema = z.object({
+    fixtureId: z.string().optional(),
+    playerIds: z.array(z.string()).length(11),
+    battingOrder: z.array(z.string()).length(11),
+    captainId: z.string(),
+    viceCaptainId: z.string(),
+    wicketkeeperId: z.string(),
+    tactics: z.any().optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Playing XI must contain 11 players and valid roles' });
+    return;
+  }
+
+  try {
+    const result = await savePlayingXIAndTactics({
+      leagueId: String(req.params.leagueId),
+      fixtureId: parsed.data.fixtureId,
+      franchiseId: String(req.params.franchiseId),
+      userId: req.user!.id,
+      playerIds: parsed.data.playerIds,
+      battingOrder: parsed.data.battingOrder,
+      captainId: parsed.data.captainId,
+      viceCaptainId: parsed.data.viceCaptainId,
+      wicketkeeperId: parsed.data.wicketkeeperId,
+      tactics: parsed.data.tactics,
+    });
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message, validation: err.validation });
+  }
+});
+
+leaguesRouter.get('/:leagueId/fixtures/:fixtureId/prep', requireAuth, async (req, res) => {
+  const db = await getDb();
+  const fxRows = await db.select().from(fixtures).where(eq(fixtures.id, String(req.params.fixtureId)));
+  const fx = fxRows[0];
+  if (!fx) {
+    res.status(404).json({ error: 'Fixture not found' });
+    return;
+  }
+  const condRows = await db
+    .select()
+    .from(matchConditions)
+    .where(eq(matchConditions.fixtureId, fx.id));
+  const xis = await db.select().from(playingXis).where(eq(playingXis.fixtureId, fx.id));
+  const tacs = await db.select().from(matchTactics).where(eq(matchTactics.fixtureId, fx.id));
+
+  const homeSquad = fx.homeFranchiseId
+    ? await getSquadPlayersForFranchise(fx.leagueId, fx.homeFranchiseId)
+    : null;
+  const awaySquad = fx.awayFranchiseId
+    ? await getSquadPlayersForFranchise(fx.leagueId, fx.awayFranchiseId)
+    : null;
+
+  res.json({
+    fixture: fx,
+    conditions: condRows[0] || null,
+    playingXis: xis,
+    tactics: tacs,
+    homeSquad,
+    awaySquad,
+  });
+});
+
+leaguesRouter.post('/:leagueId/simulate-to-next', requireAuth, async (req, res) => {
+  const leagueId = String(req.params.leagueId);
+  const idempotencyKey = (req.headers['x-idempotency-key'] as string | undefined) || req.body?.idempotencyKey;
+  try {
+    const result = await simulateToUserNextMatch(leagueId, req.user!.id, idempotencyKey);
+    const io = req.app.get('io');
+    if (io) io.to(`league:${leagueId}`).emit('league:updated', { leagueId });
+    res.json(result);
+  } catch (err: any) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+leaguesRouter.post('/:leagueId/simulate-all-ai', requireAuth, async (req, res) => {
+  const leagueId = String(req.params.leagueId);
+  const idempotencyKey = (req.headers['x-idempotency-key'] as string | undefined) || req.body?.idempotencyKey;
+  try {
+    const result = await simulateAllAvailableAIMatches(leagueId, idempotencyKey);
+    const io = req.app.get('io');
+    if (io) io.to(`league:${leagueId}`).emit('league:updated', { leagueId });
+    res.json(result);
+  } catch (err: any) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+leaguesRouter.post('/:leagueId/fixtures/:fixtureId/simulate', requireAuth, async (req, res) => {
+  const leagueId = String(req.params.leagueId);
+  const fixtureId = String(req.params.fixtureId);
+  const idempotencyKey = (req.headers['x-idempotency-key'] as string | undefined) || req.body?.idempotencyKey;
+  try {
+    const resMatch = await simulateSingleAIFixture(leagueId, fixtureId, idempotencyKey);
+    const io = req.app.get('io');
+    if (io) io.to(`league:${leagueId}`).emit('league:updated', { leagueId });
+    res.json({ ok: true, match: resMatch.state });
+  } catch (err: any) {
+    res.status(err.status || 400).json({ error: err.message });
+  }
+});
+
+leaguesRouter.get('/:leagueId/stats', requireAuth, async (req, res) => {
+  const db = await getDb();
+  const rows = await db
+    .select({
+      stat: playerSeasonStats,
+      player: players,
+    })
+    .from(playerSeasonStats)
+    .innerJoin(players, eq(playerSeasonStats.playerId, players.id))
+    .where(eq(playerSeasonStats.leagueId, String(req.params.leagueId)));
+
+  const awRows = await db.select().from(awards).where(eq(awards.leagueId, String(req.params.leagueId)));
+  const histRows = await db
+    .select()
+    .from(seasonHistory)
+    .where(eq(seasonHistory.leagueId, String(req.params.leagueId)));
+
+  res.json({
+    playerStats: rows.map((r) => ({ ...r.stat, player: r.player })),
+    awards: awRows,
+    seasonHistory: histRows[0] || null,
+  });
+});
+
+leaguesRouter.get('/history/all', requireAuth, async (_req, res) => {
+  const db = await getDb();
+  const rows = await db.select().from(seasonHistory).orderBy(desc(seasonHistory.completedAt));
+  res.json({ history: rows });
+});

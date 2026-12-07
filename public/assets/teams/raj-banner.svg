@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 200">
+      <defs>
+        <linearGradient id="b-raj" x1="0" y1="0" x2="1" y2="0.4">
+          <stop offset="0%" stop-color="#1E293B"/>
+          <stop offset="65%" stop-color="#0B1120"/>
+          <stop offset="100%" stop-color="#DB2777" stop-opacity="0.35"/>
+        </linearGradient>
+      </defs>
+      <rect width="800" height="200" rx="16" fill="url(#b-raj)"/>
+      <path d="M0 175 L800 120 L800 200 L0 200 Z" fill="#DB2777" opacity="0.14"/>
+      <path d="M0 190 L800 155 L800 200 L0 200 Z" fill="#38BDF8" opacity="0.18"/>
+      <rect x="28" y="32" width="6" height="136" rx="3" fill="#DB2777"/>
+      <text x="54" y="86" font-family="Inter,system-ui,sans-serif" font-weight="900" font-size="38" fill="#F8FAFC">RAJASTHAN DUNES</text>
+      <text x="54" y="122" font-family="Inter,system-ui,sans-serif" font-weight="600" font-size="17" fill="#38BDF8">Forged in Desert Sand • Amber Fortress Oval</text>
+      <g transform="translate(650, 40)"><polygon points="60,28 84,54 74,88 46,88 36,54" fill="#DB2777" stroke="#38BDF8" stroke-width="2.5"/><polygon points="60,40 72,56 60,76 48,56" fill="#38BDF8"/></g>
+    </svg>

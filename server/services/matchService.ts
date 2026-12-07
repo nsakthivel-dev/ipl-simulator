@@ -1,0 +1,1034 @@
+import crypto from 'crypto';
+import { eq, and, asc, desc } from 'drizzle-orm';
+import { getDb } from '../db/index.js';
+import {
+  leagues,
+  leagueParticipants,
+  fixtures,
+  matchConditions,
+  playingXis,
+  matchTactics,
+  matches,
+  innings,
+  deliveries,
+  battingScorecards,
+  bowlingScorecards,
+  partnerships,
+  pointsTables,
+  playerSeasonStats,
+  squads,
+  squadPlayers,
+  awards,
+  seasonHistory,
+  auditEvents,
+} from '../db/schema.js';
+import { FRANCHISE_BY_ID, type AIPersonality } from '../../shared/franchises.js';
+import type {
+  CompetitionRules,
+  DeliveryRecord,
+  LiveMatchState,
+  MatchConditions,
+  MatchTacticsPlan,
+  PlayerSummary,
+} from '../../shared/types.js';
+import { DEFAULT_COMPETITION_RULES } from '../../shared/types.js';
+import { getSquadPlayersForFranchise } from './leagueService.js';
+import { selectAIPlayingXI } from '../engine/aiManager.js';
+import { buildDefaultTactics } from '../engine/tactics.js';
+import {
+  createInitialMatchState,
+  simulateFullMatch,
+  simulateInnings,
+  simulateNextBall,
+  simulateOver,
+  type MatchEngineContext,
+  type TeamMatchSetup,
+} from '../engine/matchEngine.js';
+import { calculateNRR } from '../engine/seasonEngine.js';
+import { generateDeterministicConditions } from '../engine/conditions.js';
+import { SeededRNG } from '../engine/rng.js';
+import {
+  buildControlMap,
+  normalizeStatus,
+  syncLeagueFixturesControl,
+  withLeagueSimulationLock,
+} from './fixtureEligibility.js';
+
+async function buildTeamSetup(
+  leagueId: string,
+  fixtureId: string,
+  franchiseId: string,
+  conditions: MatchConditions,
+  matchNumber: number,
+  rules: CompetitionRules
+): Promise<TeamMatchSetup> {
+  const db = await getDb();
+  const { squadMeta, players: squadList } = await getSquadPlayersForFranchise(leagueId, franchiseId);
+  const playerMap = new Map(squadList.map((p) => [p.id, p]));
+
+  const xiRows = await db
+    .select()
+    .from(playingXis)
+    .where(and(eq(playingXis.fixtureId, fixtureId), eq(playingXis.franchiseId, franchiseId)));
+  const tacRows = await db
+    .select()
+    .from(matchTactics)
+    .where(and(eq(matchTactics.fixtureId, fixtureId), eq(matchTactics.franchiseId, franchiseId)));
+
+  const partRows = await db
+    .select()
+    .from(leagueParticipants)
+    .where(and(eq(leagueParticipants.leagueId, leagueId), eq(leagueParticipants.franchiseId, franchiseId)));
+  const part = partRows[0];
+
+  let playerIds: string[] = [];
+  let battingOrder: string[] = [];
+  let captainId = squadMeta.captainId;
+  let viceCaptainId = squadMeta.viceCaptainId;
+  let wicketkeeperId = squadMeta.wicketkeeperId;
+  let tactics: MatchTacticsPlan | undefined = tacRows[0]?.tactics as unknown as MatchTacticsPlan | undefined;
+
+  if (xiRows[0]) {
+    playerIds = xiRows[0].playerIds;
+    battingOrder = xiRows[0].battingOrder;
+    captainId = xiRows[0].captainId;
+    viceCaptainId = xiRows[0].viceCaptainId;
+    wicketkeeperId = xiRows[0].wicketkeeperId;
+  } else if (part?.isAI) {
+    const aiPick = selectAIPlayingXI(
+      squadList,
+      (part.aiPersonality as AIPersonality) || 'balanced',
+      conditions,
+      matchNumber,
+      rules
+    );
+    playerIds = aiPick.playerIds;
+    battingOrder = aiPick.battingOrder;
+    captainId = aiPick.captainId;
+    viceCaptainId = aiPick.viceCaptainId;
+    wicketkeeperId = aiPick.wicketkeeperId;
+    if (!tactics) tactics = aiPick.tactics;
+  } else {
+    // Use squad's saved default XI
+    const spRows = await db
+      .select()
+      .from(squadPlayers)
+      .where(and(eq(squadPlayers.squadId, squadMeta.id), eq(squadPlayers.inPlayingXI, true)))
+      .orderBy(asc(squadPlayers.battingOrder));
+    if (spRows.length === rules.playingXISize) {
+      playerIds = spRows.map((r) => r.playerId);
+      battingOrder = [...playerIds];
+    } else {
+      const aiFallback = selectAIPlayingXI(squadList, 'balanced', conditions, matchNumber, rules);
+      playerIds = aiFallback.playerIds;
+      battingOrder = aiFallback.battingOrder;
+      captainId = aiFallback.captainId;
+      viceCaptainId = aiFallback.viceCaptainId;
+      wicketkeeperId = aiFallback.wicketkeeperId;
+    }
+  }
+
+  const xiPlayers = playerIds.map((id) => playerMap.get(id)!).filter(Boolean);
+  if (!tactics) {
+    tactics = (squadMeta.defaultTactics as MatchTacticsPlan) || buildDefaultTactics(xiPlayers, battingOrder);
+  }
+
+  return {
+    franchiseId,
+    xiPlayers,
+    battingOrder,
+    captainId: captainId || xiPlayers[0].id,
+    viceCaptainId: viceCaptainId || xiPlayers[1].id,
+    wicketkeeperId: wicketkeeperId || xiPlayers[0].id,
+    tactics,
+  };
+}
+
+export async function startOrGetMatch(fixtureId: string): Promise<{
+  state: LiveMatchState;
+  ctx: MatchEngineContext;
+}> {
+  const db = await getDb();
+  const fxRows = await db.select().from(fixtures).where(eq(fixtures.id, fixtureId));
+  const fx = fxRows[0];
+  if (!fx || !fx.homeFranchiseId || !fx.awayFranchiseId) {
+    throw new Error('Fixture not found or teams not yet determined');
+  }
+
+  const lsRows = await db.select().from(leagues).where(eq(leagues.id, fx.leagueId));
+  const league = lsRows[0];
+  const rules = (league?.rules as CompetitionRules) || DEFAULT_COMPETITION_RULES;
+
+  const condRows = await db.select().from(matchConditions).where(eq(matchConditions.fixtureId, fixtureId));
+  const condRow = condRows[0];
+  const conditions: MatchConditions = condRow
+    ? {
+        pitchType: condRow.pitchType as MatchConditions['pitchType'],
+        weather: condRow.weather as MatchConditions['weather'],
+        dewFactor: condRow.dewFactor,
+        dayNight: condRow.dayNight,
+        boundaryStraight: condRow.boundaryStraight,
+        boundarySquare: condRow.boundarySquare,
+        pitchWear: condRow.pitchWear,
+        venue: condRow.venue,
+      }
+    : {
+        pitchType: 'balanced',
+        weather: 'Clear',
+        dewFactor: 0.2,
+        dayNight: true,
+        boundaryStraight: 72,
+        boundarySquare: 68,
+        pitchWear: 0.15,
+        venue: fx.venue,
+      };
+
+  const homeSetup = await buildTeamSetup(
+    fx.leagueId,
+    fixtureId,
+    fx.homeFranchiseId,
+    conditions,
+    fx.matchNumber,
+    rules
+  );
+  const awaySetup = await buildTeamSetup(
+    fx.leagueId,
+    fixtureId,
+    fx.awayFranchiseId,
+    conditions,
+    fx.matchNumber,
+    rules
+  );
+
+  const playersById = new Map<string, PlayerSummary>();
+  for (const p of homeSetup.xiPlayers) playersById.set(p.id, p);
+  for (const p of awaySetup.xiPlayers) playersById.set(p.id, p);
+
+  const ctx: MatchEngineContext = { playersById, homeSetup, awaySetup, rules };
+
+  const existingMatches = await db.select().from(matches).where(eq(matches.fixtureId, fixtureId));
+  if (existingMatches[0]) {
+    return {
+      state: existingMatches[0].stateSnapshot as unknown as LiveMatchState,
+      ctx,
+    };
+  }
+
+  const matchId = `mt_${crypto.randomUUID()}`;
+  const seed = `${fx.leagueId}:${fx.id}:${crypto.randomBytes(4).toString('hex')}`;
+  const state = createInitialMatchState({
+    matchId,
+    leagueId: fx.leagueId,
+    fixtureId,
+    seed,
+    conditions,
+    homeSetup,
+    awaySetup,
+  });
+
+  await db.insert(matches).values({
+    id: matchId,
+    leagueId: fx.leagueId,
+    fixtureId,
+    seed,
+    status: 'in_progress',
+    tossWinnerId: state.tossWinnerId,
+    tossDecision: state.tossDecision,
+    currentInnings: 1,
+    stateSnapshot: state as unknown as Record<string, unknown>,
+  });
+
+  await db.update(fixtures).set({ status: 'IN_PROGRESS', matchId }).where(eq(fixtures.id, fixtureId));
+
+  return { state, ctx };
+}
+
+export async function updateLiveTactics(params: {
+  fixtureId: string;
+  franchiseId: string;
+  tactics: Partial<MatchTacticsPlan>;
+  newBowlerId?: string;
+}) {
+  const db = await getDb();
+  const mRows = await db.select().from(matches).where(eq(matches.fixtureId, params.fixtureId));
+  const m = mRows[0];
+  if (!m) throw new Error('Match not started');
+  const state = m.stateSnapshot as unknown as LiveMatchState;
+  if (state.status === 'completed') throw new Error('Match already completed');
+
+  if (params.franchiseId === state.homeFranchiseId) {
+    state.homeTactics = { ...state.homeTactics, ...params.tactics };
+  } else if (params.franchiseId === state.awayFranchiseId) {
+    state.awayTactics = { ...state.awayTactics, ...params.tactics };
+  } else {
+    throw new Error('Franchise is not part of this match');
+  }
+
+  if (params.newBowlerId) {
+    const inn = state.currentInnings === 1 ? state.innings1 : state.innings2!;
+    if (inn.bowlingFranchiseId === params.franchiseId && inn.lastBowlerId !== params.newBowlerId) {
+      const card = inn.bowlingCard.find((b) => b.playerId === params.newBowlerId);
+      if (card && Math.floor(card.ballsBowled / 6) < 4) {
+        inn.currentBowlerId = params.newBowlerId;
+      }
+    }
+  }
+
+  await db
+    .update(matches)
+    .set({ stateSnapshot: state as unknown as Record<string, unknown> })
+    .where(eq(matches.id, m.id));
+
+  return state;
+}
+
+export async function stepMatch(
+  fixtureId: string,
+  mode: 'ball' | 'over' | 'innings' | 'full'
+): Promise<{ state: LiveMatchState; newDeliveries: DeliveryRecord[] }> {
+  const { state, ctx } = await startOrGetMatch(fixtureId);
+  if (state.status === 'completed') {
+    return { state, newDeliveries: [] };
+  }
+
+  let nextState: LiveMatchState;
+  let newDeliveries: DeliveryRecord[] = [];
+
+  if (mode === 'ball') {
+    const res = simulateNextBall(state, ctx);
+    nextState = res.state;
+    newDeliveries = [res.delivery];
+  } else if (mode === 'over') {
+    const res = simulateOver(state, ctx);
+    nextState = res.state;
+    newDeliveries = res.deliveries;
+  } else if (mode === 'innings') {
+    const res = simulateInnings(state, ctx);
+    nextState = res.state;
+    newDeliveries = res.deliveries;
+  } else {
+    const res = simulateFullMatch(state, ctx);
+    nextState = res.state;
+    newDeliveries = res.deliveries;
+  }
+
+  const db = await getDb();
+  // Persist deliveries idempotently in a single batch
+  if (newDeliveries.length > 0) {
+    await db
+      .insert(deliveries)
+      .values(
+        newDeliveries.map((d) => ({
+          id: `del_${nextState.matchId}_${d.sequence}`,
+          matchId: nextState.matchId,
+          inningsNumber: d.inningsNumber,
+          sequence: d.sequence,
+          over: d.over,
+          ballInOver: d.ballInOver,
+          legalBallNumber: d.legalBallNumber,
+          bowlerId: d.bowlerId,
+          strikerId: d.strikerId,
+          nonStrikerId: d.nonStrikerId,
+          runsBatter: d.runsBatter,
+          runsExtras: d.runsExtras,
+          extraType: d.extraType,
+          isLegal: d.isLegal,
+          isFour: d.isFour,
+          isSix: d.isSix,
+          isWicket: d.isWicket,
+          dismissalType: d.dismissalType,
+          dismissedPlayerId: d.dismissedPlayerId,
+          fielderId: d.fielderId,
+          commentary: d.commentary,
+          totalRunsAfter: d.totalRunsAfter,
+          wicketsAfter: d.wicketsAfter,
+        }))
+      )
+      .onConflictDoNothing();
+  }
+
+  await db
+    .update(matches)
+    .set({
+      currentInnings: nextState.currentInnings,
+      status: nextState.status,
+      winnerFranchiseId: nextState.winnerFranchiseId,
+      marginText: nextState.marginText,
+      playerOfTheMatchId: nextState.playerOfTheMatchId,
+      stateSnapshot: nextState as unknown as Record<string, unknown>,
+      ...(nextState.status === 'completed' ? { completedAt: new Date() } : {}),
+    })
+    .where(eq(matches.id, nextState.matchId));
+
+  if (nextState.status === 'completed') {
+    await finalizeCompletedMatch(nextState, ctx);
+  }
+
+  return { state: nextState, newDeliveries };
+}
+
+async function finalizeCompletedMatch(state: LiveMatchState, ctx: MatchEngineContext) {
+  const db = await getDb();
+  const fxRows = await db.select().from(fixtures).where(eq(fixtures.id, state.fixtureId));
+  const fx = fxRows[0];
+  // Guard against duplicate finalization
+  if (!fx || normalizeStatus(fx.status) === 'COMPLETED') return;
+
+  await db
+    .update(fixtures)
+    .set({
+      status: 'COMPLETED',
+      simulationStatus: 'DONE',
+      resultStatus: 'FINAL',
+      matchId: state.matchId,
+      winnerFranchiseId: state.winnerFranchiseId,
+      resultText: state.marginText,
+      completedAt: new Date(),
+    })
+    .where(eq(fixtures.id, fx.id));
+
+  const inningsList = [state.innings1, ...(state.innings2 ? [state.innings2] : [])];
+  for (const inn of inningsList) {
+    await db
+      .insert(innings)
+      .values({
+        id: `inn_${state.matchId}_${inn.inningsNumber}`,
+        matchId: state.matchId,
+        inningsNumber: inn.inningsNumber,
+        battingFranchiseId: inn.battingFranchiseId,
+        bowlingFranchiseId: inn.bowlingFranchiseId,
+        runs: inn.runs,
+        wickets: inn.wickets,
+        legalBalls: inn.legalBalls,
+        extrasTotal: inn.extras.total,
+        completed: inn.completed,
+      })
+      .onConflictDoNothing();
+
+    if (inn.battingCard.length > 0) {
+      await db
+        .insert(battingScorecards)
+        .values(
+          inn.battingCard.map((b) => ({
+            id: `bat_${state.matchId}_${inn.inningsNumber}_${b.playerId}`,
+            matchId: state.matchId,
+            inningsNumber: inn.inningsNumber,
+            playerId: b.playerId,
+            franchiseId: inn.battingFranchiseId,
+            battingOrder: b.battingOrder,
+            runs: b.runs,
+            balls: b.balls,
+            fours: b.fours,
+            sixes: b.sixes,
+            isOut: b.isOut,
+            dismissalText: b.dismissalText,
+          }))
+        )
+        .onConflictDoNothing();
+    }
+
+    if (inn.bowlingCard.length > 0) {
+      await db
+        .insert(bowlingScorecards)
+        .values(
+          inn.bowlingCard.map((bw) => ({
+            id: `bwl_${state.matchId}_${inn.inningsNumber}_${bw.playerId}`,
+            matchId: state.matchId,
+            inningsNumber: inn.inningsNumber,
+            playerId: bw.playerId,
+            franchiseId: inn.bowlingFranchiseId,
+            ballsBowled: bw.ballsBowled,
+            maidens: bw.maidens,
+            runsConceded: bw.runsConceded,
+            wickets: bw.wickets,
+            dots: bw.dots,
+            wides: bw.wides,
+            noBalls: bw.noBalls,
+          }))
+        )
+        .onConflictDoNothing();
+    }
+
+    if (inn.partnerships.length > 0) {
+      await db.insert(partnerships).values(
+        inn.partnerships.map((pt) => ({
+          id: `ptn_${state.matchId}_${inn.inningsNumber}_${pt.wicketNumber}`,
+          matchId: state.matchId,
+          inningsNumber: inn.inningsNumber,
+          wicketNumber: pt.wicketNumber,
+          batter1Id: pt.batter1Id,
+          batter2Id: pt.batter2Id,
+          runs: pt.runs,
+          balls: pt.balls,
+        }))
+      );
+    }
+  }
+
+  // Update Points Table ONLY for league stage matches
+  if (fx.stage === 'league' && state.innings2) {
+    const maxBalls = (ctx.rules?.oversPerInnings ?? 20) * 6;
+    const i1 = state.innings1;
+    const i2 = state.innings2;
+    const i1BallsForNRR = i1.wickets >= 10 ? maxBalls : i1.legalBalls;
+    const i2BallsForNRR = i2.wickets >= 10 ? maxBalls : i2.legalBalls;
+
+    const updateTeamPoints = async (
+      franchiseId: string,
+      won: boolean,
+      runsFor: number,
+      ballsFaced: number,
+      runsAgainst: number,
+      ballsBowled: number
+    ) => {
+      const ptRows = await db
+        .select()
+        .from(pointsTables)
+        .where(and(eq(pointsTables.leagueId, fx.leagueId), eq(pointsTables.franchiseId, franchiseId)));
+      const row = ptRows[0];
+      if (!row) return;
+
+      const newRunsFor = row.runsFor + runsFor;
+      const newBallsFaced = row.ballsFaced + ballsFaced;
+      const newRunsAgainst = row.runsAgainst + runsAgainst;
+      const newBallsBowled = row.ballsBowled + ballsBowled;
+      const nrr = calculateNRR(newRunsFor, newBallsFaced, newRunsAgainst, newBallsBowled);
+      const form = [...(row.recentForm || []), won ? 'W' : 'L'].slice(-5);
+
+      await db
+        .update(pointsTables)
+        .set({
+          played: row.played + 1,
+          won: row.won + (won ? 1 : 0),
+          lost: row.lost + (won ? 0 : 1),
+          points: row.points + (won ? 2 : 0),
+          runsFor: newRunsFor,
+          ballsFaced: newBallsFaced,
+          runsAgainst: newRunsAgainst,
+          ballsBowled: newBallsBowled,
+          nrr,
+          recentForm: form,
+        })
+        .where(eq(pointsTables.id, row.id));
+    };
+
+    await updateTeamPoints(
+      i1.battingFranchiseId,
+      state.winnerFranchiseId === i1.battingFranchiseId,
+      i1.runs,
+      i1BallsForNRR,
+      i2.runs,
+      i2BallsForNRR
+    );
+    await updateTeamPoints(
+      i2.battingFranchiseId,
+      state.winnerFranchiseId === i2.battingFranchiseId,
+      i2.runs,
+      i2BallsForNRR,
+      i1.runs,
+      i1BallsForNRR
+    );
+  }
+
+  // Update Player Season Stats & Condition (Fitness/Form/Injuries)
+  const playedIds = new Set<string>([
+    ...ctx.homeSetup.xiPlayers.map((p) => p.id),
+    ...ctx.awaySetup.xiPlayers.map((p) => p.id),
+  ]);
+
+  for (const pid of playedIds) {
+    const sRows = await db
+      .select()
+      .from(playerSeasonStats)
+      .where(and(eq(playerSeasonStats.leagueId, fx.leagueId), eq(playerSeasonStats.playerId, pid)));
+    const st = sRows[0];
+    if (!st) continue;
+
+    let batRuns = 0;
+    let batBalls = 0;
+    let bat4 = 0;
+    let bat6 = 0;
+    let batted = false;
+    let notOut = false;
+
+    let bowlBalls = 0;
+    let bowlRuns = 0;
+    let bowlWkts = 0;
+
+    for (const inn of inningsList) {
+      const bRow = inn.battingCard.find((r) => r.playerId === pid);
+      if (bRow && (bRow.balls > 0 || bRow.isOut)) {
+        batted = true;
+        batRuns += bRow.runs;
+        batBalls += bRow.balls;
+        bat4 += bRow.fours;
+        bat6 += bRow.sixes;
+        if (!bRow.isOut) notOut = true;
+      }
+      const bwRow = inn.bowlingCard.find((r) => r.playerId === pid);
+      if (bwRow && bwRow.ballsBowled > 0) {
+        bowlBalls += bwRow.ballsBowled;
+        bowlRuns += bwRow.runsConceded;
+        bowlWkts += bwRow.wickets;
+      }
+    }
+
+    const isBest =
+      bowlWkts > st.bestBowlingWickets ||
+      (bowlWkts === st.bestBowlingWickets && bowlWkts > 0 && bowlRuns < st.bestBowlingRuns);
+
+    const mvpGain = batRuns * 0.5 + bat4 * 1 + bat6 * 2 + bowlWkts * 18;
+
+    await db
+      .update(playerSeasonStats)
+      .set({
+        matches: st.matches + 1,
+        inningsBatted: st.inningsBatted + (batted ? 1 : 0),
+        runs: st.runs + batRuns,
+        ballsFaced: st.ballsFaced + batBalls,
+        notOuts: st.notOuts + (notOut ? 1 : 0),
+        highestScore: Math.max(st.highestScore, batRuns),
+        fours: st.fours + bat4,
+        sixes: st.sixes + bat6,
+        fifties: st.fifties + (batRuns >= 50 && batRuns < 100 ? 1 : 0),
+        hundreds: st.hundreds + (batRuns >= 100 ? 1 : 0),
+        ballsBowled: st.ballsBowled + bowlBalls,
+        runsConceded: st.runsConceded + bowlRuns,
+        wickets: st.wickets + bowlWkts,
+        bestBowlingWickets: isBest ? bowlWkts : st.bestBowlingWickets,
+        bestBowlingRuns: isBest ? bowlRuns : st.bestBowlingRuns,
+        fourWickets: st.fourWickets + (bowlWkts === 4 ? 1 : 0),
+        fiveWickets: st.fiveWickets + (bowlWkts >= 5 ? 1 : 0),
+        potmAwards: st.potmAwards + (state.playerOfTheMatchId === pid ? 1 : 0),
+        mvpPoints: Number((st.mvpPoints + mvpGain).toFixed(1)),
+      })
+      .where(eq(playerSeasonStats.id, st.id));
+  }
+
+  // Update League match counter & check playoffs / tournament completion
+  await advanceTournamentProgression(fx.leagueId, {
+    ...fx,
+    status: 'completed',
+    winnerFranchiseId: state.winnerFranchiseId,
+    resultText: state.marginText,
+  });
+
+  await db.insert(auditEvents).values({
+    id: `aud_${crypto.randomUUID()}`,
+    leagueId: fx.leagueId,
+    matchId: state.matchId,
+    eventType: 'MATCH_COMPLETED',
+    payload: {
+      fixtureId: fx.id,
+      winnerFranchiseId: state.winnerFranchiseId,
+      marginText: state.marginText,
+    },
+  });
+}
+
+async function advanceTournamentProgression(leagueId: string, completedFixture: any) {
+  const db = await getDb();
+  const allFx = await db
+    .select()
+    .from(fixtures)
+    .where(eq(fixtures.leagueId, leagueId))
+    .orderBy(asc(fixtures.matchNumber));
+
+  const nextScheduled = allFx.find((f) => normalizeStatus(f.status) !== 'COMPLETED');
+  if (nextScheduled) {
+    await db
+      .update(leagues)
+      .set({ currentMatchNumber: nextScheduled.matchNumber })
+      .where(eq(leagues.id, leagueId));
+  }
+
+  const leagueMatchesDone = allFx
+    .filter((f) => f.stage === 'league')
+    .every((f) => normalizeStatus(f.status) === 'COMPLETED');
+  const hasQ1 = allFx.some((f) => f.stage === 'qualifier1');
+
+  if (leagueMatchesDone && !hasQ1) {
+    const standings = await db
+      .select()
+      .from(pointsTables)
+      .where(eq(pointsTables.leagueId, leagueId))
+      .orderBy(desc(pointsTables.points), desc(pointsTables.nrr), desc(pointsTables.won));
+
+    const top4 = standings.slice(0, 4).map((s) => s.franchiseId);
+    if (top4.length === 4) {
+      await db.update(leagues).set({ status: 'playoffs' }).where(eq(leagues.id, leagueId));
+      const q1Id = `fx_${leagueId}_71`;
+      const elimId = `fx_${leagueId}_72`;
+      await db.insert(fixtures).values([
+        {
+          id: q1Id,
+          leagueId,
+          matchNumber: 71,
+          roundNumber: 15,
+          stage: 'qualifier1',
+          homeFranchiseId: top4[0],
+          awayFranchiseId: top4[1],
+          venue: FRANCHISE_BY_ID[top4[0]]?.homeStadium ?? 'Playoff Stadium',
+          status: 'SCHEDULED',
+          scheduledLabel: 'Qualifier 1 (#1 vs #2)',
+        },
+        {
+          id: elimId,
+          leagueId,
+          matchNumber: 72,
+          roundNumber: 15,
+          stage: 'eliminator',
+          homeFranchiseId: top4[2],
+          awayFranchiseId: top4[3],
+          venue: FRANCHISE_BY_ID[top4[2]]?.homeStadium ?? 'Playoff Stadium',
+          status: 'SCHEDULED',
+          scheduledLabel: 'Eliminator (#3 vs #4)',
+        },
+      ]);
+      for (const [id, fid] of [
+        [q1Id, top4[0]],
+        [elimId, top4[2]],
+      ] as const) {
+        const cond = generateDeterministicConditions(fid, `${leagueId}:${id}`);
+        await db.insert(matchConditions).values({
+          fixtureId: id,
+          pitchType: cond.pitchType,
+          weather: cond.weather,
+          dewFactor: cond.dewFactor,
+          dayNight: cond.dayNight,
+          boundaryStraight: cond.boundaryStraight,
+          boundarySquare: cond.boundarySquare,
+          pitchWear: cond.pitchWear,
+          venue: cond.venue,
+        });
+      }
+      await syncLeagueFixturesControl(leagueId);
+    }
+    return;
+  }
+
+  const q1 = allFx.find((f) => f.stage === 'qualifier1');
+  const elim = allFx.find((f) => f.stage === 'eliminator');
+  const q2 = allFx.find((f) => f.stage === 'qualifier2');
+  const finalFx = allFx.find((f) => f.stage === 'final');
+
+  if (
+    q1 &&
+    elim &&
+    normalizeStatus(q1.status) === 'COMPLETED' &&
+    normalizeStatus(elim.status) === 'COMPLETED' &&
+    !q2
+  ) {
+    const q1Loser =
+      q1.winnerFranchiseId === q1.homeFranchiseId ? q1.awayFranchiseId! : q1.homeFranchiseId!;
+    const elimWinner = elim.winnerFranchiseId!;
+    const q2Id = `fx_${leagueId}_73`;
+    await db.insert(fixtures).values({
+      id: q2Id,
+      leagueId,
+      matchNumber: 73,
+      roundNumber: 16,
+      stage: 'qualifier2',
+      homeFranchiseId: q1Loser,
+      awayFranchiseId: elimWinner,
+      venue: 'Sabarmati Grand Bowl',
+      status: 'SCHEDULED',
+      scheduledLabel: 'Qualifier 2',
+    });
+    const cond = generateDeterministicConditions('franchise-guj', `${leagueId}:73`);
+    await db.insert(matchConditions).values({
+      fixtureId: q2Id,
+      pitchType: cond.pitchType,
+      weather: cond.weather,
+      dewFactor: cond.dewFactor,
+      dayNight: true,
+      boundaryStraight: cond.boundaryStraight,
+      boundarySquare: cond.boundarySquare,
+      pitchWear: cond.pitchWear,
+      venue: 'Sabarmati Grand Bowl',
+    });
+    await syncLeagueFixturesControl(leagueId);
+    return;
+  }
+
+  if (
+    q1 &&
+    q2 &&
+    normalizeStatus(q1.status) === 'COMPLETED' &&
+    normalizeStatus(q2.status) === 'COMPLETED' &&
+    !finalFx
+  ) {
+    const fId = `fx_${leagueId}_74`;
+    await db.insert(fixtures).values({
+      id: fId,
+      leagueId,
+      matchNumber: 74,
+      roundNumber: 17,
+      stage: 'final',
+      homeFranchiseId: q1.winnerFranchiseId!,
+      awayFranchiseId: q2.winnerFranchiseId!,
+      venue: 'Sabarmati Grand Bowl',
+      status: 'SCHEDULED',
+      scheduledLabel: 'Championship Final',
+    });
+    const cond = generateDeterministicConditions('franchise-guj', `${leagueId}:74`);
+    await db.insert(matchConditions).values({
+      fixtureId: fId,
+      pitchType: cond.pitchType,
+      weather: cond.weather,
+      dewFactor: cond.dewFactor,
+      dayNight: true,
+      boundaryStraight: cond.boundaryStraight,
+      boundarySquare: cond.boundarySquare,
+      pitchWear: cond.pitchWear,
+      venue: 'Sabarmati Grand Bowl',
+    });
+    await syncLeagueFixturesControl(leagueId);
+    return;
+  }
+
+  if (completedFixture.stage === 'final' && completedFixture.winnerFranchiseId) {
+    const championId = completedFixture.winnerFranchiseId;
+    const runnerUpId =
+      championId === completedFixture.homeFranchiseId
+        ? completedFixture.awayFranchiseId!
+        : completedFixture.homeFranchiseId!;
+
+    await db
+      .update(leagues)
+      .set({
+        status: 'completed',
+        championFranchiseId: championId,
+        runnerUpFranchiseId: runnerUpId,
+        completedAt: new Date(),
+      })
+      .where(eq(leagues.id, leagueId));
+
+    const stats = await db
+      .select()
+      .from(playerSeasonStats)
+      .where(eq(playerSeasonStats.leagueId, leagueId));
+
+    const orangeCap = [...stats].sort((a, b) => b.runs - a.runs)[0];
+    const purpleCap = [...stats].sort((a, b) => b.wickets - a.wickets)[0];
+    const mvp = [...stats].sort((a, b) => b.mvpPoints - a.mvpPoints)[0];
+    const allRounder = [...stats].sort(
+      (a, b) => b.runs * 0.6 + b.wickets * 18 - (a.runs * 0.6 + a.wickets * 18)
+    )[0];
+
+    const awardEntries = [
+      orangeCap && { type: 'orange_cap', row: orangeCap, label: `${orangeCap.runs} Runs` },
+      purpleCap && { type: 'purple_cap', row: purpleCap, label: `${purpleCap.wickets} Wickets` },
+      mvp && { type: 'mvp', row: mvp, label: `${mvp.mvpPoints} MVP Pts` },
+      orangeCap && { type: 'best_batter', row: orangeCap, label: `${orangeCap.runs} Runs` },
+      purpleCap && { type: 'best_bowler', row: purpleCap, label: `${purpleCap.wickets} Wickets` },
+      allRounder && {
+        type: 'best_allrounder',
+        row: allRounder,
+        label: `${allRounder.runs}R & ${allRounder.wickets}W`,
+      },
+      mvp && { type: 'pott', row: mvp, label: 'Player of the Tournament' },
+    ].filter(Boolean) as Array<{ type: string; row: typeof stats[0]; label: string }>;
+
+    for (const aw of awardEntries) {
+      await db.insert(awards).values({
+        id: `aw_${crypto.randomUUID()}`,
+        leagueId,
+        awardType: aw.type,
+        playerId: aw.row.playerId,
+        franchiseId: aw.row.franchiseId,
+        metricLabel: aw.label,
+      });
+    }
+
+    const ls = await db.select().from(leagues).where(eq(leagues.id, leagueId));
+    await db
+      .insert(seasonHistory)
+      .values({
+        id: `sh_${crypto.randomUUID()}`,
+        leagueId,
+        seasonName: ls[0]?.seasonName || 'IPL Season',
+        championFranchiseId: championId,
+        runnerUpFranchiseId: runnerUpId,
+        orangeCapPlayerId: orangeCap?.playerId ?? null,
+        purpleCapPlayerId: purpleCap?.playerId ?? null,
+        mvpPlayerId: mvp?.playerId ?? null,
+        summary: {
+          finalResult: completedFixture.resultText,
+          orangeCapRuns: orangeCap?.runs ?? 0,
+          purpleCapWickets: purpleCap?.wickets ?? 0,
+        },
+      })
+      .onConflictDoNothing();
+  }
+}
+
+export interface SimulationBatchResult {
+  simulatedMatches: number;
+  protectedHumanMatchesSkipped: number;
+  nextUserFixtureId: string | null;
+  summary: Array<{
+    fixtureId: string;
+    matchNumber: number;
+    scheduledLabel: string;
+    resultText: string | null;
+  }>;
+}
+
+export async function simulateToUserNextMatch(
+  leagueId: string,
+  userId: string,
+  idempotencyKey?: string
+): Promise<SimulationBatchResult> {
+  return withLeagueSimulationLock(leagueId, idempotencyKey, async () => {
+    const db = await getDb();
+    await syncLeagueFixturesControl(leagueId);
+
+    const participants = await db
+      .select()
+      .from(leagueParticipants)
+      .where(eq(leagueParticipants.leagueId, leagueId));
+    const controlMap = buildControlMap(participants);
+    const userPart = participants.find((p) => p.userId === userId);
+
+    const allFx = await db
+      .select()
+      .from(fixtures)
+      .where(eq(fixtures.leagueId, leagueId))
+      .orderBy(asc(fixtures.matchNumber));
+
+    const nextUserFx = userPart
+      ? allFx.find(
+          (f) =>
+            normalizeStatus(f.status) !== 'COMPLETED' &&
+            (f.homeFranchiseId === userPart.franchiseId || f.awayFranchiseId === userPart.franchiseId)
+        )
+      : undefined;
+
+    const cutoffMatchNumber = nextUserFx ? nextUserFx.matchNumber : Number.MAX_SAFE_INTEGER;
+    const summary: SimulationBatchResult['summary'] = [];
+    let protectedHumanMatchesSkipped = 0;
+
+    for (const fx of allFx) {
+      if (fx.matchNumber >= cutoffMatchNumber) break;
+      if (normalizeStatus(fx.status) === 'COMPLETED') continue;
+      if (!fx.homeFranchiseId || !fx.awayFranchiseId) continue;
+
+      const homeIsHuman = controlMap.get(fx.homeFranchiseId)?.controlType === 'HUMAN';
+      const awayIsHuman = controlMap.get(fx.awayFranchiseId)?.controlType === 'HUMAN';
+
+      // Protect ALL human-controlled fixtures (including friends' teams, even if offline)
+      if (homeIsHuman || awayIsHuman) {
+        protectedHumanMatchesSkipped += 1;
+        continue;
+      }
+
+      const res = await stepMatch(fx.id, 'full');
+      summary.push({
+        fixtureId: fx.id,
+        matchNumber: fx.matchNumber,
+        scheduledLabel: fx.scheduledLabel,
+        resultText: res.state.marginText,
+      });
+    }
+
+    return {
+      simulatedMatches: summary.length,
+      protectedHumanMatchesSkipped,
+      nextUserFixtureId: nextUserFx?.id ?? null,
+      summary,
+    };
+  });
+}
+
+export async function simulateAllAvailableAIMatches(
+  leagueId: string,
+  idempotencyKey?: string
+): Promise<SimulationBatchResult> {
+  return withLeagueSimulationLock(leagueId, idempotencyKey, async () => {
+    const db = await getDb();
+    const summary: SimulationBatchResult['summary'] = [];
+    const simulatedIds = new Set<string>();
+
+    await syncLeagueFixturesControl(leagueId);
+    const participants = await db
+      .select()
+      .from(leagueParticipants)
+      .where(eq(leagueParticipants.leagueId, leagueId));
+    const controlMap = buildControlMap(participants);
+
+    for (let pass = 0; pass < 80; pass++) {
+      const allFx = await db
+        .select()
+        .from(fixtures)
+        .where(eq(fixtures.leagueId, leagueId))
+        .orderBy(asc(fixtures.matchNumber));
+
+      const nextEligibleAI = allFx.find((fx) => {
+        if (simulatedIds.has(fx.id)) return false;
+        if (normalizeStatus(fx.status) === 'COMPLETED') return false;
+        if (!fx.homeFranchiseId || !fx.awayFranchiseId) return false;
+        const homeIsHuman = controlMap.get(fx.homeFranchiseId)?.controlType === 'HUMAN';
+        const awayIsHuman = controlMap.get(fx.awayFranchiseId)?.controlType === 'HUMAN';
+        return !homeIsHuman && !awayIsHuman;
+      });
+
+      if (!nextEligibleAI) break;
+
+      simulatedIds.add(nextEligibleAI.id);
+      const res = await stepMatch(nextEligibleAI.id, 'full');
+      summary.push({
+        fixtureId: nextEligibleAI.id,
+        matchNumber: nextEligibleAI.matchNumber,
+        scheduledLabel: nextEligibleAI.scheduledLabel,
+        resultText: res.state.marginText,
+      });
+    }
+
+    return {
+      simulatedMatches: summary.length,
+      protectedHumanMatchesSkipped: 0,
+      nextUserFixtureId: null,
+      summary,
+    };
+  });
+}
+
+export async function simulateSingleAIFixture(
+  leagueId: string,
+  fixtureId: string,
+  idempotencyKey?: string
+) {
+  return withLeagueSimulationLock(leagueId, idempotencyKey, async () => {
+    const db = await getDb();
+    await syncLeagueFixturesControl(leagueId);
+
+    const fxRows = await db.select().from(fixtures).where(eq(fixtures.id, fixtureId));
+    const fx = fxRows[0];
+    if (!fx || fx.leagueId !== leagueId) {
+      throw new Error('Fixture not found in this league');
+    }
+    if (normalizeStatus(fx.status) === 'COMPLETED') {
+      throw new Error('Fixture is already completed');
+    }
+    if (!fx.homeFranchiseId || !fx.awayFranchiseId) {
+      throw new Error('Fixture teams are not yet determined');
+    }
+
+    const participants = await db
+      .select()
+      .from(leagueParticipants)
+      .where(eq(leagueParticipants.leagueId, leagueId));
+    const controlMap = buildControlMap(participants);
+
+    const homeIsHuman = controlMap.get(fx.homeFranchiseId)?.controlType === 'HUMAN';
+    const awayIsHuman = controlMap.get(fx.awayFranchiseId)?.controlType === 'HUMAN';
+    if (homeIsHuman || awayIsHuman) {
+      const err = new Error('Protected human-controlled fixture cannot be auto-simulated');
+      (err as any).status = 403;
+      throw err;
+    }
+
+    return stepMatch(fixtureId, 'full');
+  });
+}

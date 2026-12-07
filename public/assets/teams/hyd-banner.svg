@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 200">
+      <defs>
+        <linearGradient id="b-hyd" x1="0" y1="0" x2="1" y2="0.4">
+          <stop offset="0%" stop-color="#18181B"/>
+          <stop offset="65%" stop-color="#0B1120"/>
+          <stop offset="100%" stop-color="#EA580C" stop-opacity="0.35"/>
+        </linearGradient>
+      </defs>
+      <rect width="800" height="200" rx="16" fill="url(#b-hyd)"/>
+      <path d="M0 175 L800 120 L800 200 L0 200 Z" fill="#EA580C" opacity="0.14"/>
+      <path d="M0 190 L800 155 L800 200 L0 200 Z" fill="#FDBA74" opacity="0.18"/>
+      <rect x="28" y="32" width="6" height="136" rx="3" fill="#EA580C"/>
+      <text x="54" y="86" font-family="Inter,system-ui,sans-serif" font-weight="900" font-size="38" fill="#F8FAFC">HYDERABAD FALCONS</text>
+      <text x="54" y="122" font-family="Inter,system-ui,sans-serif" font-weight="600" font-size="17" fill="#FDBA74">Swift, Sharp, Relentless • Deccan Plateau Park</text>
+      <g transform="translate(650, 40)"><path d="M30 56 L60 34 L90 56 L72 62 L60 88 L48 62 Z" fill="#EA580C" stroke="#FDBA74" stroke-width="2.5"/></g>
+    </svg>

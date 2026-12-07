@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240">
+        <defs><linearGradient id="sky-day" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0EA5E9"/><stop offset="100%" stop-color="#BAE6FD"/></linearGradient></defs>
+        <rect width="640" height="240" rx="14" fill="url(#sky-day)"/>
+        
+        <circle cx="540" cy="52" r="24" fill="#FDE047" opacity="0.9"/>
+        <path d="M40 165 Q320 110 600 165 V200 H40 Z" fill="#1E293B"/>
+        <ellipse cx="320" cy="198" rx="280" ry="42" fill="#15803D"/>
+        <rect x="292" y="176" width="56" height="36" rx="4" fill="#D4B483" opacity="0.85"/>
+        
+      </svg>

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160">
+      <rect width="160" height="160" rx="24" fill="#0F172A"/>
+      <circle cx="80" cy="80" r="62" fill="#2563EB" opacity="0.18"/>
+      <circle cx="80" cy="80" r="46" fill="none" stroke="#F59E0B" stroke-width="2" stroke-dasharray="6 4"/>
+      <g transform="translate(20, 18)">
+        <path d="M60 28 C44 46 38 66 60 88 C82 66 76 46 60 28 Z" fill="#2563EB" stroke="#F59E0B" stroke-width="2.5"/><path d="M60 44 C52 55 50 68 60 79 C70 68 68 55 60 44 Z" fill="#F59E0B"/>
+      </g>
+      <rect x="20" y="122" width="120" height="24" rx="12" fill="#090D16" stroke="#2563EB" stroke-width="1.5"/>
+      <text x="80" y="138" text-anchor="middle" font-family="Inter,system-ui,sans-serif" font-weight="700" font-size="11" fill="#F8FAFC">AGNI PHOENIX</text>
+    </svg>

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 200">
+      <defs>
+        <linearGradient id="b-pun" x1="0" y1="0" x2="1" y2="0.4">
+          <stop offset="0%" stop-color="#27272A"/>
+          <stop offset="65%" stop-color="#0B1120"/>
+          <stop offset="100%" stop-color="#E11D48" stop-opacity="0.35"/>
+        </linearGradient>
+      </defs>
+      <rect width="800" height="200" rx="16" fill="url(#b-pun)"/>
+      <path d="M0 175 L800 120 L800 200 L0 200 Z" fill="#E11D48" opacity="0.14"/>
+      <path d="M0 190 L800 155 L800 200 L0 200 Z" fill="#E2E8F0" opacity="0.18"/>
+      <rect x="28" y="32" width="6" height="136" rx="3" fill="#E11D48"/>
+      <text x="54" y="86" font-family="Inter,system-ui,sans-serif" font-weight="900" font-size="38" fill="#F8FAFC">PUNJAB PANTHERS</text>
+      <text x="54" y="122" font-family="Inter,system-ui,sans-serif" font-weight="600" font-size="17" fill="#E2E8F0">Fearless on Every Front • Five Rivers Stadium</text>
+      <g transform="translate(650, 40)"><path d="M38 40 L60 28 L82 40 L78 78 L60 92 L42 78 Z" fill="#E11D48" stroke="#E2E8F0" stroke-width="2.5"/><circle cx="51" cy="54" r="4" fill="#E2E8F0"/><circle cx="69" cy="54" r="4" fill="#E2E8F0"/></g>
+    </svg>

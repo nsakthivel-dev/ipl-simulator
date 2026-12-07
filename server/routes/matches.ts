@@ -1,0 +1,162 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { eq, asc, and } from 'drizzle-orm';
+import { getDb } from '../db/index.js';
+import { matches, deliveries, leagueParticipants, fixtures, leagues, playingXis } from '../db/schema.js';
+import { requireAuth } from '../middleware/auth.js';
+import { startOrGetMatch, stepMatch, updateLiveTactics } from '../services/matchService.js';
+import { getTacticalRecommendation } from '../engine/tactics.js';
+import type { LiveMatchState } from '../../shared/types.js';
+
+export const matchesRouter = Router();
+
+async function verifyCanControlMatch(fixtureId: string, userId: string): Promise<{ franchiseId: string | null }> {
+  const db = await getDb();
+  const fxRows = await db.select().from(fixtures).where(eq(fixtures.id, fixtureId));
+  const fx = fxRows[0];
+  if (!fx) throw new Error('Fixture not found');
+
+  const parts = await db
+    .select()
+    .from(leagueParticipants)
+    .where(and(eq(leagueParticipants.leagueId, fx.leagueId), eq(leagueParticipants.userId, userId)));
+  const myPart = parts[0];
+  if (!myPart) throw new Error('Unauthorized: not a participant of this league');
+
+  const allParts = await db
+    .select()
+    .from(leagueParticipants)
+    .where(eq(leagueParticipants.leagueId, fx.leagueId));
+  const homeHuman = allParts.find((p) => p.franchiseId === fx.homeFranchiseId && !p.isAI);
+  const awayHuman = allParts.find((p) => p.franchiseId === fx.awayFranchiseId && !p.isAI);
+
+  if (homeHuman && awayHuman) {
+    const ls = await db.select().from(leagues).where(eq(leagues.id, fx.leagueId));
+    if (ls[0]?.mode === 'multiplayer_async') {
+      const xis = await db.select().from(playingXis).where(eq(playingXis.fixtureId, fx.id));
+      const homeConfirmed = xis.some((x) => x.franchiseId === fx.homeFranchiseId && x.confirmed);
+      const awayConfirmed = xis.some((x) => x.franchiseId === fx.awayFranchiseId && x.confirmed);
+      if (!homeConfirmed || !awayConfirmed) {
+        const err = new Error('Waiting for both human managers to submit their Playing XI and tactics before starting');
+        (err as any).status = 409;
+        throw err;
+      }
+    }
+  }
+
+  return { franchiseId: myPart.franchiseId };
+}
+
+matchesRouter.get('/:fixtureId', requireAuth, async (req, res) => {
+  try {
+    const { state } = await startOrGetMatch(String(req.params.fixtureId));
+    const db = await getDb();
+    const allDeliveries = await db
+      .select()
+      .from(deliveries)
+      .where(eq(deliveries.matchId, state.matchId))
+      .orderBy(asc(deliveries.sequence));
+
+    const inn = state.currentInnings === 1 ? state.innings1 : state.innings2!;
+    const over = Math.floor(inn.legalBalls / 6);
+    const phase = over < 6 ? 'powerplay' : over < 15 ? 'middle' : 'death';
+    const batTactics =
+      inn.battingFranchiseId === state.homeFranchiseId ? state.homeTactics : state.awayTactics;
+    const bowlTactics =
+      inn.bowlingFranchiseId === state.homeFranchiseId ? state.homeTactics : state.awayTactics;
+
+    const recommendation = getTacticalRecommendation({
+      inningsNumber: inn.inningsNumber,
+      over,
+      wickets: inn.wickets,
+      runs: inn.runs,
+      target: inn.target,
+      conditions: state.conditions,
+      battingApproach: batTactics.battingApproach[phase],
+      bowlingPlan: bowlTactics.bowlingPlan[phase],
+    });
+
+    res.json({
+      match: state,
+      deliveries: allDeliveries,
+      recommendation,
+    });
+  } catch (err: any) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+matchesRouter.post('/:fixtureId/step', requireAuth, async (req, res) => {
+  const schema = z.object({
+    mode: z.enum(['ball', 'over', 'innings', 'full']),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid simulation mode' });
+    return;
+  }
+
+  try {
+    const fixtureId = String(req.params.fixtureId);
+    await verifyCanControlMatch(fixtureId, req.user!.id);
+    const { state, newDeliveries } = await stepMatch(fixtureId, parsed.data.mode);
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`match:${fixtureId}`).emit('match:state', { state, newDeliveries });
+    }
+    res.json({ match: state, newDeliveries });
+  } catch (err: any) {
+    res.status(err.status || 400).json({ error: err.message });
+  }
+});
+
+matchesRouter.post('/:fixtureId/tactics', requireAuth, async (req, res) => {
+  try {
+    const fixtureId = String(req.params.fixtureId);
+    const { franchiseId } = await verifyCanControlMatch(fixtureId, req.user!.id);
+    if (!franchiseId) {
+      res.status(403).json({ error: 'No franchise controlled' });
+      return;
+    }
+    const nextState = await updateLiveTactics({
+      fixtureId,
+      franchiseId,
+      tactics: req.body.tactics || {},
+      newBowlerId: req.body.newBowlerId,
+    });
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`match:${fixtureId}`).emit('match:state', { state: nextState, newDeliveries: [] });
+    }
+    res.json({ match: nextState });
+  } catch (err: any) {
+    res.status(err.status || 400).json({ error: err.message });
+  }
+});
+
+matchesRouter.post('/:fixtureId/pause', requireAuth, async (req, res) => {
+  const db = await getDb();
+  const mRows = await db.select().from(matches).where(eq(matches.fixtureId, String(req.params.fixtureId)));
+  const m = mRows[0];
+  if (!m) {
+    res.status(404).json({ error: 'Match not found' });
+    return;
+  }
+  const state = m.stateSnapshot as unknown as LiveMatchState;
+  if (state.status === 'completed') {
+    res.status(400).json({ error: 'Match already completed' });
+    return;
+  }
+  const nextStatus = req.body.paused ? 'paused' : 'in_progress';
+  state.status = nextStatus;
+  await db
+    .update(matches)
+    .set({ status: nextStatus, stateSnapshot: state as unknown as Record<string, unknown> })
+    .where(eq(matches.id, m.id));
+  await db
+    .update(fixtures)
+    .set({ status: req.body.paused ? 'PAUSED' : 'IN_PROGRESS' })
+    .where(eq(fixtures.id, String(req.params.fixtureId)));
+
+  res.json({ match: state });
+});

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240">
+        <defs><linearGradient id="sky-rain" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#1E293B"/><stop offset="100%" stop-color="#475569"/></linearGradient></defs>
+        <rect width="640" height="240" rx="14" fill="url(#sky-rain)"/>
+        
+        <rect x="85" y="38" width="6" height="82" fill="#94A3B8"/><rect x="70" y="32" width="36" height="14" rx="3" fill="#F8FAFC"/><rect x="549" y="38" width="6" height="82" fill="#94A3B8"/><rect x="534" y="32" width="36" height="14" rx="3" fill="#F8FAFC"/>
+        <path d="M40 165 Q320 110 600 165 V200 H40 Z" fill="#1E293B"/>
+        <ellipse cx="320" cy="198" rx="280" ry="42" fill="#15803D"/>
+        <rect x="292" y="176" width="56" height="36" rx="4" fill="#D4B483" opacity="0.85"/>
+        <g stroke="#93C5FD" stroke-width="1.5" opacity="0.65"><line x1="120" y1="20" x2="105" y2="90"/><line x1="220" y1="40" x2="205" y2="110"/><line x1="340" y1="15" x2="325" y2="85"/><line x1="460" y1="30" x2="445" y2="100"/><line x1="560" y1="25" x2="545" y2="95"/></g>
+      </svg>

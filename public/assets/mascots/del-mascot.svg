@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160">
+      <rect width="160" height="160" rx="24" fill="#0F172A"/>
+      <circle cx="80" cy="80" r="62" fill="#0284C7" opacity="0.18"/>
+      <circle cx="80" cy="80" r="46" fill="none" stroke="#EF4444" stroke-width="2" stroke-dasharray="6 4"/>
+      <g transform="translate(20, 18)">
+        <circle cx="60" cy="60" r="24" fill="none" stroke="#0284C7" stroke-width="6"/><polygon points="60,34 68,60 60,86 52,60" fill="#EF4444"/>
+      </g>
+      <rect x="20" y="122" width="120" height="24" rx="12" fill="#090D16" stroke="#0284C7" stroke-width="1.5"/>
+      <text x="80" y="138" text-anchor="middle" font-family="Inter,system-ui,sans-serif" font-weight="700" font-size="11" fill="#F8FAFC">IRON STAG</text>
+    </svg>

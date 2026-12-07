@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160">
+      <rect width="160" height="160" rx="24" fill="#18181B"/>
+      <circle cx="80" cy="80" r="62" fill="#EA580C" opacity="0.18"/>
+      <circle cx="80" cy="80" r="46" fill="none" stroke="#FDBA74" stroke-width="2" stroke-dasharray="6 4"/>
+      <g transform="translate(20, 18)">
+        <path d="M30 56 L60 34 L90 56 L72 62 L60 88 L48 62 Z" fill="#EA580C" stroke="#FDBA74" stroke-width="2.5"/>
+      </g>
+      <rect x="20" y="122" width="120" height="24" rx="12" fill="#090D16" stroke="#EA580C" stroke-width="1.5"/>
+      <text x="80" y="138" text-anchor="middle" font-family="Inter,system-ui,sans-serif" font-weight="700" font-size="11" fill="#F8FAFC">DECCAN FALCON</text>
+    </svg>

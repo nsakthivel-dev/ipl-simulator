@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 200">
+      <defs>
+        <linearGradient id="b-guj" x1="0" y1="0" x2="1" y2="0.4">
+          <stop offset="0%" stop-color="#0F172A"/>
+          <stop offset="65%" stop-color="#0B1120"/>
+          <stop offset="100%" stop-color="#0D9488" stop-opacity="0.35"/>
+        </linearGradient>
+      </defs>
+      <rect width="800" height="200" rx="16" fill="url(#b-guj)"/>
+      <path d="M0 175 L800 120 L800 200 L0 200 Z" fill="#0D9488" opacity="0.14"/>
+      <path d="M0 190 L800 155 L800 200 L0 200 Z" fill="#FBBF24" opacity="0.18"/>
+      <rect x="28" y="32" width="6" height="136" rx="3" fill="#0D9488"/>
+      <text x="54" y="86" font-family="Inter,system-ui,sans-serif" font-weight="900" font-size="38" fill="#F8FAFC">GUJARAT GUARDIANS</text>
+      <text x="54" y="122" font-family="Inter,system-ui,sans-serif" font-weight="600" font-size="17" fill="#FBBF24">Hold the Line • Sabarmati Grand Bowl</text>
+      <g transform="translate(650, 40)"><path d="M36 32 H84 V64 C84 80 60 92 60 92 C60 92 36 80 36 64 Z" fill="#0D9488" stroke="#FBBF24" stroke-width="2.5"/><path d="M48 46 H72 V62 C72 70 60 78 60 78 C60 78 48 70 48 62 Z" fill="#FBBF24" opacity="0.85"/></g>
+    </svg>
