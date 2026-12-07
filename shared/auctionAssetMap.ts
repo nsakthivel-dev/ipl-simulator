@@ -4,7 +4,22 @@ import path from 'path';
 export function getAuctionAssetBaseUrl(): string {
   const envUrl =
     (typeof process !== 'undefined' ? process.env?.ASSET_BASE_URL : undefined) || '';
-  return envUrl ? envUrl.replace(/\/+$/, '') : '/assets/auction-import';
+  if (envUrl) return envUrl.replace(/\/+$/, '');
+
+  const supabaseUrl =
+    (typeof process !== 'undefined'
+      ? process.env?.SUPABASE_URL || process.env?.VITE_SUPABASE_URL
+      : undefined) || '';
+  const bucket =
+    (typeof process !== 'undefined'
+      ? process.env?.SUPABASE_STORAGE_BUCKET || process.env?.VITE_SUPABASE_STORAGE_BUCKET
+      : undefined) || 'ipl-assets';
+
+  if (supabaseUrl.trim() && bucket.trim()) {
+    return `${supabaseUrl.trim().replace(/\/+$/, '')}/storage/v1/object/public/${bucket.trim().replace(/^\/+|\/+$/g, '')}`;
+  }
+
+  return '/assets/auction-import';
 }
 
 export const TEAM_LOGO_FILENAME_BY_CODE: Record<string, string> = {

@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import { FastForward, Trophy, Award, Play, ShieldAlert, Cpu, Clock } from 'lucide-react';
 import { Layout } from '../components/Layout';
+import { PlayerAvatar, TeamLogo } from '../components/AssetImages';
 import { apiFetch } from '../lib/api';
 import { FRANCHISE_BY_ID } from '@shared/franchises';
 
@@ -246,7 +247,7 @@ export function FixturesPage() {
 
                 <div className="flex items-center justify-between gap-2 my-2">
                   <div className="flex items-center gap-2 min-w-0">
-                    <img src={h?.assets.logo} alt="" className="w-7 h-7 shrink-0" />
+                    <TeamLogo franchiseId={h?.id} src={h?.assets.logo} alt={h?.code || ''} className="w-7 h-7 shrink-0 object-contain" />
                     <div className="min-w-0">
                       <div className="font-bold text-sm text-white">{h?.code}</div>
                       <div className="text-[10px] text-slate-400 truncate">
@@ -262,7 +263,7 @@ export function FixturesPage() {
                         {fx.awayControlType === 'HUMAN' ? `Human (${fx.awayManagerName})` : 'AI'}
                       </div>
                     </div>
-                    <img src={a?.assets.logo} alt="" className="w-7 h-7 shrink-0" />
+                    <TeamLogo franchiseId={a?.id} src={a?.assets.logo} alt={a?.code || ''} className="w-7 h-7 shrink-0 object-contain" />
                   </div>
                 </div>
 
@@ -382,7 +383,7 @@ export function PointsTablePage() {
                     </td>
                     <td className="p-3">
                       <div className="flex items-center gap-2.5">
-                        <img src={f?.assets.logo} alt="" className="w-7 h-7" />
+                        <TeamLogo franchiseId={f?.id} src={f?.assets.logo} alt={f?.code || ''} className="w-7 h-7 object-contain" />
                         <span className="font-bold text-white">{f?.name}</span>
                       </div>
                     </td>
@@ -463,7 +464,7 @@ export function TournamentStatsPage() {
                   <div key={s.id} className="flex items-center justify-between text-xs p-2 rounded bg-slate-900/70">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="text-slate-500 font-bold">{i + 1}.</span>
-                      <img src={s.player.portraitUrl} alt="" className="w-7 h-7 rounded" />
+                      <PlayerAvatar src={s.player.portraitUrl} playerId={s.player.id} alt={s.player.name} className="w-7 h-7 rounded object-cover" />
                       <div className="min-w-0">
                         <div className="font-bold text-white truncate">{s.player.name}</div>
                         <div className="text-[10px] text-slate-400">{FRANCHISE_BY_ID[s.franchiseId]?.code}</div>
@@ -625,7 +626,7 @@ export function SeasonHistoryPage() {
               const runner = FRANCHISE_BY_ID[h.runnerUpFranchiseId];
               return (
                 <div key={h.id} className="bg-[#111622] border border-slate-800 rounded-xl p-5 flex items-center gap-4">
-                  <img src={champ?.assets.logo} alt="" className="w-14 h-14" />
+                  <TeamLogo franchiseId={champ?.id} src={champ?.assets.logo} alt={champ?.code || ''} className="w-14 h-14 object-contain" />
                   <div>
                     <div className="text-xs text-amber-400 font-semibold">{h.seasonName}</div>
                     <div className="text-lg font-extrabold text-white">Champion: {champ?.name}</div>

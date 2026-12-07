@@ -3,6 +3,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import { Copy, Check, Play, Users, Link2 } from 'lucide-react';
 import { Layout } from '../components/Layout';
+import { PlayerAvatar, TeamLogo } from '../components/AssetImages';
 import { FRANCHISES, FRANCHISE_BY_ID } from '@shared/franchises';
 import { apiFetch } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
@@ -282,7 +283,7 @@ export function MultiplayerLobbyPage() {
                   return (
                     <div key={p.id} className="p-3 rounded-lg bg-slate-900 border border-slate-800">
                       <div className="flex items-center gap-2 mb-2">
-                        <img src={f?.assets.logo} alt="" className="w-8 h-8" />
+                        <TeamLogo franchiseId={f?.id} src={f?.assets.logo} alt={f?.code || ''} className="w-8 h-8 object-contain" />
                         <div className="min-w-0">
                           <div className="text-xs font-bold text-white truncate">{p.displayName}</div>
                           <div className="text-[11px] text-slate-400">{f?.code}</div>
@@ -304,7 +305,7 @@ export function MultiplayerLobbyPage() {
                   return (
                     <div key={p.id} className="p-3 rounded-lg bg-slate-900/60 border border-amber-500/40 border-dashed">
                       <div className="flex items-center gap-2 mb-2">
-                        <img src={f?.assets.logo} alt="" className="w-8 h-8" />
+                        <TeamLogo franchiseId={f?.id} src={f?.assets.logo} alt={f?.code || ''} className="w-8 h-8 object-contain" />
                         <div className="min-w-0">
                           <div className="text-xs font-bold text-amber-200 truncate">{p.displayName}</div>
                           <div className="text-[11px] text-slate-400">{f?.code}</div>
@@ -359,7 +360,7 @@ export function MultiplayerLobbyPage() {
                       <div key={sq.franchise.id} className="p-3 rounded-lg bg-slate-900 border border-slate-800 space-y-2">
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2">
-                            <img src={sq.franchise.assets.logo} alt="" className="w-6 h-6 object-contain" />
+                            <TeamLogo franchiseId={sq.franchise.id} src={sq.franchise.assets.logo} alt={sq.franchise.code} className="w-6 h-6 object-contain" />
                             <span className="text-xs font-bold text-white">{sq.franchise.name}</span>
                           </div>
                           <span className="text-[11px] text-slate-400">
@@ -368,8 +369,11 @@ export function MultiplayerLobbyPage() {
                         </div>
                         <div className="grid grid-cols-2 gap-1.5 text-[11px]">
                           {sq.players.map((pl: any) => (
-                            <div key={pl.id} className="flex items-center justify-between bg-slate-950/60 px-2 py-1 rounded">
-                              <span className="truncate text-slate-200">{pl.name}</span>
+                            <div key={pl.id} className="flex items-center justify-between bg-slate-950/60 px-2 py-1 rounded gap-1.5">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <PlayerAvatar src={pl.portraitUrl} playerId={pl.id} alt={pl.name} className="w-5 h-5 rounded-full object-cover shrink-0 bg-slate-800" />
+                                <span className="truncate text-slate-200">{pl.name}</span>
+                              </div>
                               <span className="text-amber-400 font-semibold ml-1 shrink-0">
                                 ₹{((pl.purchasePrice || 0) / 100).toFixed(2)}Cr
                               </span>

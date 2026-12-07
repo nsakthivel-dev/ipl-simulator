@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Layout } from '../components/Layout';
+import { TeamLogo } from '../components/AssetImages';
 import { FRANCHISES, FRANCHISE_BY_ID } from '@shared/franchises';
 import { apiFetch } from '../lib/api';
 
@@ -18,7 +19,7 @@ export function FranchiseSelectPage() {
           {FRANCHISES.map((f) => (
             <div key={f.id} className="bg-[#111622] border border-slate-800 rounded-xl overflow-hidden flex flex-col">
               <div className="p-4 flex items-center justify-between border-b border-slate-800/80" style={{ backgroundColor: f.secondaryColor }}>
-                <img src={f.assets.logo} alt={f.name} className="w-12 h-12" />
+                <TeamLogo franchiseId={f.id} src={f.assets.logo} alt={f.name} className="w-12 h-12 object-contain" />
                 <img src={f.assets.jersey} alt={`${f.code} jersey`} className="w-11 h-12" />
               </div>
               <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
@@ -83,7 +84,7 @@ export function MyFranchisePage() {
           <img src={f.assets.banner} alt={f.name} className="w-full h-40 object-cover" />
           <div className="p-5 flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-4">
-              <img src={f.assets.logo} alt={f.code} className="w-14 h-14" />
+              <TeamLogo franchiseId={f.id} src={f.assets.logo} alt={f.code} className="w-14 h-14 object-contain" />
               <div>
                 <h1 className="text-2xl font-extrabold text-white">{f.name}</h1>
                 <p className="text-xs text-slate-400">

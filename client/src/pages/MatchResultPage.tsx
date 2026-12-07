@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Download, Copy, Check, Trophy } from 'lucide-react';
 import { Layout } from '../components/Layout';
+import { TeamLogo } from '../components/AssetImages';
 import { apiFetch } from '../lib/api';
 import { FRANCHISE_BY_ID } from '@shared/franchises';
 import type { LiveMatchState } from '@shared/types';
@@ -75,7 +76,7 @@ export function MatchResultPage() {
           <div className="grid sm:grid-cols-2 gap-4 pt-4">
             <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <img src={t1?.assets.logo} alt="" className="w-10 h-10" />
+                <TeamLogo franchiseId={t1?.id} src={t1?.assets.logo} alt={t1?.code || ''} className="w-10 h-10 object-contain" />
                 <span className="font-bold text-white">{t1?.name}</span>
               </div>
               <span className="text-xl font-black text-white">
@@ -85,7 +86,7 @@ export function MatchResultPage() {
             {i2 && (
               <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between">
                 <div className="flex items-center gap-3">
-                  <img src={t2?.assets.logo} alt="" className="w-10 h-10" />
+                  <TeamLogo franchiseId={t2?.id} src={t2?.assets.logo} alt={t2?.code || ''} className="w-10 h-10 object-contain" />
                   <span className="font-bold text-white">{t2?.name}</span>
                 </div>
                 <span className="text-xl font-black text-white">

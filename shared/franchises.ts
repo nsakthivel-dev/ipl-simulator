@@ -44,11 +44,27 @@ export interface FranchiseConfig {
   };
 }
 
-export const FRANCHISE_ASSET_BASE = (
-  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_ASSET_BASE_URL) ||
-  (typeof process !== 'undefined' ? process.env?.ASSET_BASE_URL : '') ||
-  '/assets/auction-import'
-).replace(/\/+$/, '');
+function resolveFranchiseAssetBase(): string {
+  const viteEnv = typeof import.meta !== 'undefined' ? (import.meta as any).env || {} : {};
+  const nodeEnv = typeof process !== 'undefined' ? process.env || {} : {};
+
+  const explicit = (viteEnv.VITE_ASSET_BASE_URL || nodeEnv.ASSET_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (explicit) return explicit;
+
+  const supaUrl = (viteEnv.VITE_SUPABASE_URL || nodeEnv.SUPABASE_URL || nodeEnv.VITE_SUPABASE_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+  const bucket = (viteEnv.VITE_SUPABASE_STORAGE_BUCKET || nodeEnv.SUPABASE_STORAGE_BUCKET || nodeEnv.VITE_SUPABASE_STORAGE_BUCKET || 'ipl-assets')
+    .trim()
+    .replace(/^\/+|\/+$/g, '');
+
+  if (supaUrl && bucket) {
+    return `${supaUrl}/storage/v1/object/public/${bucket}`;
+  }
+  return '/assets/auction-import';
+}
+
+export const FRANCHISE_ASSET_BASE = resolveFranchiseAssetBase();
 
 export const FRANCHISES: FranchiseConfig[] = [
   {

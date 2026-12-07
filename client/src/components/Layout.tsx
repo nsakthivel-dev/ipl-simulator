@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { FRANCHISE_BY_ID } from '@shared/franchises';
+import { TeamLogo } from './AssetImages';
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -81,7 +82,7 @@ export function Layout({ children, leagueId, franchiseId }: LayoutProps) {
 
       {franchise && (
         <div className="mx-3 mt-3 p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 flex items-center gap-2.5">
-          <img src={franchise.assets.logo} alt={franchise.name} className="w-9 h-9 shrink-0" />
+          <TeamLogo franchiseId={franchise.id} src={franchise.assets.logo} alt={franchise.name} className="w-9 h-9 shrink-0 object-contain" />
           <div className="min-w-0">
             <div className="text-xs font-bold text-white truncate">{franchise.name}</div>
             <div className="text-[11px] text-slate-400 truncate">{franchise.code} • Active</div>

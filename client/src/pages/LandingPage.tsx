@@ -2,6 +2,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { Shield, Trophy, Users, Zap, ArrowRight, Globe } from 'lucide-react';
 import { FRANCHISES } from '@shared/franchises';
+import { TeamLogo } from '../components/AssetImages';
 import { useAuth } from '../context/AuthContext';
 
 export function LandingPage() {
@@ -85,7 +86,7 @@ export function LandingPage() {
                   key={f.id}
                   className="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5 flex flex-col items-center text-center"
                 >
-                  <img src={f.assets.logo} alt={f.name} className="w-10 h-10 mb-1.5" />
+                  <TeamLogo franchiseId={f.id} src={f.assets.logo} alt={f.name} className="w-10 h-10 mb-1.5 object-contain" />
                   <div className="text-xs font-bold text-white">{f.code}</div>
                   <div className="text-[10px] text-slate-400 truncate w-full">{f.city}</div>
                 </div>

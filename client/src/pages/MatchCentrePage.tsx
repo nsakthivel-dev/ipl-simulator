@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import { Play, FastForward, Pause, SkipForward, Trophy } from 'lucide-react';
 import { Layout } from '../components/Layout';
+import { TeamLogo } from '../components/AssetImages';
 import { CricketField2D } from '../components/CricketField2D';
 import { apiFetch } from '../lib/api';
 import { soundEngine } from '../lib/sound';
@@ -147,7 +148,7 @@ export function MatchCentrePage() {
         {/* TOP SCOREBOARD BAR */}
         <div className="bg-[#111622] border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <img src={batTeam?.assets.logo} alt="" className="w-11 h-11" />
+            <TeamLogo franchiseId={batTeam?.id} src={batTeam?.assets.logo} alt={batTeam?.code || ''} className="w-11 h-11 object-contain" />
             <div>
               <div className="text-xs text-slate-400">
                 {batTeam?.name} vs {bowlTeam?.code} • Innings {inn.inningsNumber}
@@ -574,7 +575,7 @@ export function LiveScorecardPage() {
             <div key={inn.inningsNumber} className="bg-[#111622] border border-slate-800 rounded-xl p-5 space-y-4">
               <div className="flex items-center justify-between border-b border-slate-800 pb-3">
                 <div className="flex items-center gap-2.5">
-                  <img src={team?.assets.logo} alt="" className="w-8 h-8" />
+                  <TeamLogo franchiseId={team?.id} src={team?.assets.logo} alt={team?.code || ''} className="w-8 h-8 object-contain" />
                   <h2 className="text-lg font-bold text-white">{team?.name}</h2>
                 </div>
                 <div className="text-xl font-black text-amber-400">

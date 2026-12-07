@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Play, Users, Calendar, Trophy, Globe, Plus, Shield } from 'lucide-react';
 import { Layout } from '../components/Layout';
+import { TeamLogo } from '../components/AssetImages';
 import { apiFetch } from '../lib/api';
 import { FRANCHISE_BY_ID } from '@shared/franchises';
 
@@ -123,7 +124,7 @@ export function DashboardPage() {
           <img src={franchise.assets.banner} alt={franchise.name} className="w-full h-36 sm:h-44 object-cover" />
           <div className="p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 border-t border-slate-800/80">
             <div className="flex items-center gap-3.5 min-w-0">
-              <img src={franchise.assets.logo} alt={franchise.code} className="w-12 h-12 shrink-0" />
+              <TeamLogo franchiseId={franchise.id} src={franchise.assets.logo} alt={franchise.code} className="w-12 h-12 shrink-0 object-contain" />
               <div className="min-w-0">
                 <div className="text-xs font-semibold uppercase tracking-wider text-amber-400">
                   {league.seasonName} • {league.name}
@@ -197,13 +198,13 @@ export function DashboardPage() {
                 <div className="text-xs text-slate-400">{upcomingMatch.scheduledLabel} • {upcomingMatch.venue}</div>
                 <div className="flex items-center justify-between gap-2 bg-slate-900/90 p-3 rounded-lg border border-slate-800">
                   <div className="flex items-center gap-2">
-                    <img src={FRANCHISE_BY_ID[upcomingMatch.homeFranchiseId]?.assets.logo} alt="" className="w-8 h-8" />
+                    <TeamLogo franchiseId={upcomingMatch.homeFranchiseId} src={FRANCHISE_BY_ID[upcomingMatch.homeFranchiseId]?.assets.logo} alt="" className="w-8 h-8 object-contain" />
                     <span className="font-bold text-sm">{FRANCHISE_BY_ID[upcomingMatch.homeFranchiseId]?.code}</span>
                   </div>
                   <span className="text-xs font-bold text-slate-500">VS</span>
                   <div className="flex items-center gap-2">
                     <span className="font-bold text-sm">{FRANCHISE_BY_ID[upcomingMatch.awayFranchiseId]?.code}</span>
-                    <img src={FRANCHISE_BY_ID[upcomingMatch.awayFranchiseId]?.assets.logo} alt="" className="w-8 h-8" />
+                    <TeamLogo franchiseId={upcomingMatch.awayFranchiseId} src={FRANCHISE_BY_ID[upcomingMatch.awayFranchiseId]?.assets.logo} alt="" className="w-8 h-8 object-contain" />
                   </div>
                 </div>
                 <div className="flex gap-2">

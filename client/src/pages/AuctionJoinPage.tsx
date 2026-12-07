@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, Gamepad2, Loader2, LogOut, ShieldCheck } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { TeamLogo } from '../components/AssetImages';
 import { useAuth } from '../context/AuthContext';
 
 export function AuctionJoinPage() {
@@ -107,7 +108,8 @@ export function AuctionJoinPage() {
     <div className="min-h-screen bg-[#0B0F17] flex items-center justify-center p-4">
       <div className="w-full max-w-lg bg-[#111622] border border-slate-800 rounded-2xl p-6 sm:p-8 space-y-6">
         <div className="flex items-center gap-3 border-b border-slate-800 pb-4">
-          <img
+          <TeamLogo
+            franchiseId={franchise?.id}
             src={franchise?.assets?.logo || '/assets/trophies/ipl-trophy.svg'}
             alt={franchise?.name || 'IPL'}
             className="w-12 h-12 object-contain rounded-lg bg-slate-900 p-1.5"

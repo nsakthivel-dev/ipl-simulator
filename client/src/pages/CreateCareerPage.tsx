@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Layout } from '../components/Layout';
+import { TeamLogo } from '../components/AssetImages';
 import { FRANCHISES } from '@shared/franchises';
 import { apiFetch } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
@@ -118,7 +119,7 @@ export function CreateCareerPage() {
                     }`}
                   >
                     <div className="flex items-center justify-between mb-2">
-                      <img src={f.assets.logo} alt={f.code} className="w-11 h-11" />
+                      <TeamLogo franchiseId={f.id} src={f.assets.logo} alt={f.code} className="w-11 h-11 object-contain" />
                       <span
                         className="text-[10px] font-bold px-2 py-0.5 rounded"
                         style={{ backgroundColor: f.primaryColor + '22', color: f.primaryColor }}

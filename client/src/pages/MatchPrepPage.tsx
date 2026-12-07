@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Play, ShieldCheck, AlertTriangle } from 'lucide-react';
 import { Layout } from '../components/Layout';
+import { TeamLogo } from '../components/AssetImages';
 import { CricketField2D } from '../components/CricketField2D';
 import { apiFetch } from '../lib/api';
 import { FRANCHISE_BY_ID } from '@shared/franchises';
@@ -186,7 +187,7 @@ export function MatchPrepPage() {
       <div className="space-y-5">
         <div className="bg-[#111622] border border-slate-800 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-4">
-            <img src={myFranchise.assets.logo} alt="" className="w-12 h-12" />
+            <TeamLogo franchiseId={myFranchise.id} src={myFranchise.assets.logo} alt={myFranchise.code} className="w-12 h-12 object-contain" />
             <div>
               <div className="text-xs text-amber-400 font-semibold uppercase">{fx.scheduledLabel}</div>
               <h1 className="text-xl font-extrabold text-white">

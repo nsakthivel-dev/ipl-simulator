@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowUp, ArrowDown, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { Layout } from '../components/Layout';
+import { PlayerAvatar } from '../components/AssetImages';
 import { apiFetch } from '../lib/api';
 
 export function SquadPage() {
@@ -78,7 +79,7 @@ export function SquadPage() {
               to={`/league/${leagueId}/player/${p.id}`}
               className="bg-[#111622] hover:border-slate-600 border border-slate-800 rounded-xl p-3.5 flex gap-3 transition-colors"
             >
-              <img src={p.portraitUrl} alt={p.name} className="w-16 h-16 rounded-lg shrink-0 bg-slate-900" />
+              <PlayerAvatar src={p.portraitUrl} playerId={p.id} alt={p.name} className="w-16 h-16 rounded-lg shrink-0 bg-slate-900 object-cover" />
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-1">
                   <span className="font-bold text-sm text-white truncate">{p.name}</span>
@@ -177,7 +178,7 @@ export function PlayerProfilePage() {
     <Layout leagueId={leagueId} franchiseId={overview.myFranchiseId}>
       <div className="max-w-5xl mx-auto space-y-5">
         <div className="bg-[#111622] border border-slate-800 rounded-2xl p-5 flex flex-wrap items-center gap-5">
-          <img src={player.portraitUrl} alt={player.name} className="w-24 h-24 rounded-xl bg-slate-900 border border-slate-700" />
+          <PlayerAvatar src={player.portraitUrl} playerId={player.id} alt={player.name} className="w-24 h-24 rounded-xl bg-slate-900 border border-slate-700 object-cover" />
           <div className="flex-1 min-w-[200px]">
             <div className="text-xs font-semibold text-amber-400 uppercase">
               {player.role} • {player.nationality} ({player.age} yrs)
@@ -374,7 +375,7 @@ export function PlayingXIPage() {
               <div key={p.id} className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-900 border border-slate-800">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <span className="w-5 text-xs font-bold text-slate-500">#{idx + 1}</span>
-                  <img src={p.portraitUrl} alt="" className="w-8 h-8 rounded" />
+                  <PlayerAvatar src={p.portraitUrl} playerId={p.id} alt={p.name} className="w-8 h-8 rounded object-cover" />
                   <div className="min-w-0">
                     <div className="text-xs font-bold text-white truncate">
                       {p.name} {p.isOverseas ? '(OS)' : ''}
@@ -434,7 +435,7 @@ export function PlayingXIPage() {
               return (
                 <div key={p.id} className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-900/70 border border-slate-800">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <img src={p.portraitUrl} alt="" className="w-8 h-8 rounded" />
+                    <PlayerAvatar src={p.portraitUrl} playerId={p.id} alt={p.name} className="w-8 h-8 rounded object-cover" />
                     <div className="min-w-0">
                       <div className="text-xs font-bold text-white truncate">
                         {p.name} {p.isOverseas ? '✈️' : ''}
