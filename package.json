@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx watch server/index.ts",
     "build": "node -e \"if(!require('fs').existsSync('node_modules/vite'))require('child_process').execSync('npm install',{stdio:'inherit'})\" && vite build && tsc -p tsconfig.server.json",
-    "start": "node dist/server/index.js",
+    "start": "node --max-old-space-size=256 dist/server/index.js",
     "db:push": "drizzle-kit push",
     "db:seed": "tsx server/db/seed.ts",
     "assets:generate": "tsx scripts/generateAssets.ts",
