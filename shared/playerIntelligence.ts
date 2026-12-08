@@ -1,5 +1,59 @@
 import intelligenceData from './playerIntelligence.json' with { type: 'json' };
 
+export interface BattingProfile {
+  battingPower: number;
+  sixHittingAbility: number;
+  fourHittingAbility: number;
+  boundaryFrequency: number;
+  strikeRotation: number;
+  strikeRatePotential: number;
+  timing: number;
+  shotPlacement: number;
+  defensiveTechnique: number;
+  paceHandling: number;
+  spinHandling: number;
+  shortBallHandling: number;
+  yorkerHandling: number;
+  swingHandling: number;
+  powerplayPerformance: number;
+  middleOverPerformance: number;
+  deathOverPerformance: number;
+  pressureHandling: number;
+  consistency: number;
+}
+
+export interface BowlingProfile {
+  pace: number;
+  accuracy: number;
+  lineControl: number;
+  lengthControl: number;
+  swing: number;
+  seamMovement: number;
+  spin: number;
+  turn: number;
+  bounce: number;
+  yorkerExecution: number;
+  bouncerExecution: number;
+  slowerBallExecution: number;
+  variation: number;
+  powerplayEffectiveness: number;
+  middleOverEffectiveness: number;
+  deathOverEffectiveness: number;
+  wicketTakingAbility: number;
+  economyControl: number;
+  pressureHandling: number;
+}
+
+export interface CareerStatsSummary {
+  iplMatches: number;
+  iplRuns: number;
+  iplStrikeRate: number | null;
+  t20iMatches: number;
+  t20iRuns: number;
+  t20iStrikeRate: number | null;
+  dataSource: string;
+}
+
 export interface PlayerIntelligenceRecord {
   playerId: string;
   playerName: string;
@@ -15,6 +69,9 @@ export interface PlayerIntelligenceRecord {
   traitConfidence: 'High' | 'Medium' | 'Low';
   traitEvidence: string;
   gameplayImpact: string;
+  careerStats?: CareerStatsSummary;
+  battingProfile?: BattingProfile;
+  bowlingProfile?: BowlingProfile;
 }
 
 const RECORDS: Record<string, PlayerIntelligenceRecord> =

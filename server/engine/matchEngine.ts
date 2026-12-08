@@ -29,6 +29,8 @@ import {
   validateFieldPlacement,
 } from './fielding.js';
 import { isPaceBowler, isSpinBowler, validateDeliveryStrategyForBowler } from './tactics.js';
+import { selectNextBatterForSituation } from './battingOrderEngine.js';
+import { chooseNextBowlerForPhase } from './bowlingPlanEngine.js';
 import {
   executeBowlerDelivery,
   selectBowlerDelivery,
@@ -213,45 +215,23 @@ export function selectNextBowler(
   innings: InningsState,
   bowlingSetup: TeamMatchSetup,
   tactics: MatchTacticsPlan,
-  rules: CompetitionRules
+  rules: CompetitionRules,
+  striker?: PlayerSummary | null,
+  conditions?: MatchConditions
 ): string {
   const over = Math.floor(innings.legalBalls / 6);
   const phase = getPhase(over, rules.powerplayOvers);
-
-  const eligible = innings.bowlingCard
-    .filter((b) => {
-      const oversBowled = Math.floor(b.ballsBowled / 6);
-      return oversBowled < rules.maxOversPerBowler && b.playerId !== innings.lastBowlerId;
-    })
-    .map((b) => b.playerId);
-
-  if (eligible.length === 0) {
-    // Fallback if all bowlers exhausted (edge case)
-    return innings.bowlingCard[0]?.playerId || bowlingSetup.xiPlayers[0].id;
-  }
-
-  if (over === 1 && tactics.openingBowlers[1] && eligible.includes(tactics.openingBowlers[1])) {
-    return tactics.openingBowlers[1];
-  }
-
-  const preferredPool =
-    phase === 'powerplay'
-      ? tactics.powerplayBowlers
-      : phase === 'middle'
-        ? tactics.middleBowlers
-        : tactics.deathBowlers;
-
-  for (const pid of preferredPool) {
-    if (eligible.includes(pid)) return pid;
-  }
-
-  // Fallback to bowler with fewest overs bowled so far
-  const sorted = [...eligible].sort((a, b) => {
-    const ba = innings.bowlingCard.find((r) => r.playerId === a)?.ballsBowled ?? 0;
-    const bb = innings.bowlingCard.find((r) => r.playerId === b)?.ballsBowled ?? 0;
-    return ba - bb;
+  return chooseNextBowlerForPhase({
+    bowlingCard: innings.bowlingCard,
+    xiPlayers: bowlingSetup.xiPlayers,
+    tactics,
+    over,
+    phase,
+    lastBowlerId: innings.lastBowlerId,
+    rules,
+    striker,
+    conditions,
   });
-  return sorted[0];
 }
 
 function getApproachModifiers(teamApp: TeamBattingApproach, batterApp: BatterApproach) {
@@ -752,9 +732,17 @@ export function simulateNextBall(
       playerName: striker.name,
     });
 
-    const nextBatterRow = innings.battingCard.find(
-      (r) => !r.isOut && r.playerId !== innings.strikerId && r.playerId !== innings.nonStrikerId
-    );
+    const nextBatterRow = selectNextBatterForSituation({
+      battingCard: innings.battingCard,
+      strikerId: innings.strikerId,
+      nonStrikerId: innings.nonStrikerId,
+      playersById: ctx.playersById,
+      over: Math.floor(innings.legalBalls / 6),
+      wickets: innings.wickets,
+      runs: innings.runs,
+      target: innings.target,
+      oversPerInnings: rules.oversPerInnings,
+    });
     if (nextBatterRow) {
       nextBatterRow.dismissalText = 'batting';
       innings.strikerId = nextBatterRow.playerId;

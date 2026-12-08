@@ -8,7 +8,9 @@ import type {
   PlayerSummary,
   TeamBattingApproach,
 } from '../../shared/types.js';
+import { buildBowlingPlan } from './bowlingPlanEngine.js';
 import { FIELD_PRESETS, validateFieldPlacement } from './fielding.js';
+import { classifyPlayerRole } from './playerRoleClassifier.js';
 
 export function isSpinBowler(style: BowlingStyle): boolean {
   return (
@@ -48,31 +50,34 @@ export function validateDeliveryStrategyForBowler(
 
 export function buildDefaultTactics(
   xiPlayers: PlayerSummary[],
-  battingOrder: string[]
+  battingOrder: string[],
+  conditions?: MatchConditions
 ): MatchTacticsPlan {
   const playerMap = new Map(xiPlayers.map((p) => [p.id, p]));
-  const bowlers = xiPlayers
-    .filter((p) => p.bowlingStyle !== 'None')
-    .sort((a, b) => b.bowlingRating - a.bowlingRating);
-
-  const pacers = bowlers.filter((b) => isPaceBowler(b.bowlingStyle));
-  const spinners = bowlers.filter((b) => isSpinBowler(b.bowlingStyle));
-
-  const opening1 = pacers[0]?.id || bowlers[0]?.id || xiPlayers[0]?.id;
-  const opening2 = pacers[1]?.id || bowlers[1]?.id || bowlers[0]?.id || xiPlayers[1]?.id;
-
-  const deathSorted = [...bowlers].sort(
-    (a, b) => b.attributes.deathOverSkill - a.attributes.deathOverSkill
-  );
+  const bowlingPlan = buildBowlingPlan(xiPlayers, conditions);
 
   const batterApproaches: Record<string, BatterApproach> = {};
   battingOrder.forEach((pid, idx) => {
     const p = playerMap.get(pid);
     if (!p) return;
-    if (idx <= 1) batterApproaches[pid] = 'Boundary Attacker';
-    else if (idx <= 3) batterApproaches[pid] = 'Anchor';
-    else if (p.role === 'Finisher' || idx >= 5) batterApproaches[pid] = 'Aggressive Finisher';
-    else batterApproaches[pid] = 'Balanced';
+    const prof = classifyPlayerRole(p);
+    if (idx <= 1) {
+      batterApproaches[pid] = prof.battingRoles.includes('aggressive_opener')
+        ? 'Boundary Attacker'
+        : prof.intel?.primaryTrait === 'Innings Builder'
+          ? 'Balanced'
+          : 'Boundary Attacker';
+    } else if (idx === 2) {
+      batterApproaches[pid] = prof.intel?.primaryTrait === 'Aggressive Top-Order Batter' ? 'Balanced' : 'Anchor';
+    } else if (prof.primaryTier === 'finisher' || prof.battingRoles.includes('finisher') || idx >= 5) {
+      batterApproaches[pid] = 'Aggressive Finisher';
+    } else if (prof.intel?.primaryTrait === 'Middle-Order Stabilizer') {
+      batterApproaches[pid] = 'Anchor';
+    } else if (prof.intel?.primaryTrait === 'Strike Rotator') {
+      batterApproaches[pid] = 'Rotate Strike';
+    } else {
+      batterApproaches[pid] = 'Balanced';
+    }
   });
 
   return {
@@ -88,10 +93,10 @@ export function buildDefaultTactics(
       death: 'Boundary protection',
     },
     deliveryStrategy: 'Good length',
-    openingBowlers: [opening1, opening2],
-    powerplayBowlers: bowlers.slice(0, 3).map((b) => b.id),
-    middleBowlers: (spinners.length >= 2 ? spinners : bowlers.slice(1, 5)).map((b) => b.id),
-    deathBowlers: deathSorted.slice(0, 3).map((b) => b.id),
+    openingBowlers: bowlingPlan.openingBowlers,
+    powerplayBowlers: bowlingPlan.powerplayBowlers,
+    middleBowlers: bowlingPlan.middleBowlers,
+    deathBowlers: bowlingPlan.deathBowlers,
     fieldPreset: 'Powerplay',
     fieldPositions: validateFieldPlacement(FIELD_PRESETS.Powerplay, 0, { autoCorrect: true }).positions,
     powerplayField: validateFieldPlacement(FIELD_PRESETS.Powerplay, 0, { autoCorrect: true }).positions,

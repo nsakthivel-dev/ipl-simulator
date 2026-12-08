@@ -116,6 +116,45 @@ export function resolveBatterBowlerMatchup(params: {
     wicketDelta += bowlWeak!.wicketRiskMod ?? 0;
   }
 
+  // Multidimensional attribute matchups (context-aware, never unconditional OVR)
+  const batProf = batIntel?.battingProfile;
+  const bowlProf = bowlIntel?.bowlingProfile;
+  if (batProf) {
+    // Attacking shots leverage sixHittingAbility & boundaryFrequency
+    if (executedShot.shot.powerScale >= 1.15) {
+      boundaryDelta += ((batProf.sixHittingAbility - 70) / 100) * 0.14;
+    } else if (executedShot.shot.risk <= 0.25) {
+      // Strike rotation & placement reduce dot balls on low-risk shots
+      dotDelta -= ((batProf.strikeRotation - 70) / 100) * 0.12;
+    }
+
+    // Pace vs Spin handling
+    if (executedDelivery.spec.category === 'pace') {
+      boundaryDelta += ((batProf.paceHandling - 70) / 100) * 0.08;
+      wicketDelta -= ((batProf.paceHandling - 70) / 100) * 0.06;
+    } else {
+      boundaryDelta += ((batProf.spinHandling - 70) / 100) * 0.08;
+      wicketDelta -= ((batProf.spinHandling - 70) / 100) * 0.06;
+    }
+
+    // Yorker & death matchups
+    if (executedDelivery.spec.family === 'yorker') {
+      const yorkerDiff = batProf.yorkerHandling - (bowlProf?.yorkerExecution ?? bowler.attributes.yorkerSkill);
+      boundaryDelta += (yorkerDiff / 100) * 0.12;
+      wicketDelta -= (yorkerDiff / 100) * 0.1;
+    }
+  }
+  if (bowlProf) {
+    if (phase === 'death') {
+      boundaryDelta -= ((bowlProf.deathOverEffectiveness - 70) / 100) * 0.1;
+      wicketDelta += ((bowlProf.deathOverEffectiveness - 70) / 100) * 0.06;
+    } else if (phase === 'powerplay') {
+      wicketDelta += ((bowlProf.powerplayEffectiveness - 70) / 100) * 0.06;
+    } else {
+      dotDelta += ((bowlProf.economyControl - 70) / 100) * 0.08;
+    }
+  }
+
   // Handedness matchup (e.g. left-arm orthodox vs right-hander, or leg-spin vs left-hander)
   if (striker.battingHand === 'Left' && bowler.bowlingStyle === 'Right-arm Offbreak') {
     wicketDelta += 0.04;

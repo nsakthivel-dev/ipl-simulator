@@ -6,35 +6,21 @@ import type {
   PlayerSummary,
 } from '../../shared/types.js';
 import { DEFAULT_COMPETITION_RULES } from '../../shared/types.js';
+import { buildBattingOrder } from './battingOrderEngine.js';
 import { FIELD_PRESETS, validateFieldPlacement } from './fielding.js';
-import { buildDefaultTactics, isPaceBowler, isSpinBowler } from './tactics.js';
 import { validatePlayingXI } from './lineupValidator.js';
+import { classifyPlayerRole } from './playerRoleClassifier.js';
+import { selectBalancedPlayingXI } from './playingXISelector.js';
+import { buildDefaultTactics } from './tactics.js';
 
-function scorePlayerForAI(
-  p: PlayerSummary,
-  personality: AIPersonality,
-  conditions: MatchConditions
-): number {
-  let score = p.overallRating + (p.form - 70) * 0.25 + (p.fitness - 80) * 0.2;
-
-  if (personality === 'aggressive') {
-    score += (p.attributes.power - 70) * 0.2 + (p.attributes.boundaryAbility - 70) * 0.2;
-  } else if (personality === 'defensive') {
-    score += (p.attributes.battingTechnique - 70) * 0.2 + (p.attributes.control - 70) * 0.2;
-  } else if (personality === 'spin-focused' && isSpinBowler(p.bowlingStyle)) {
-    score += 8;
-  } else if (personality === 'pace-focused' && isPaceBowler(p.bowlingStyle)) {
-    score += 8;
-  } else if (personality === 'youth-focused' && p.age <= 24) {
-    score += 7;
-  }
-
-  if (conditions.pitchType === 'spin-friendly' && isSpinBowler(p.bowlingStyle)) score += 6;
-  if ((conditions.pitchType === 'pace-friendly' || conditions.pitchType === 'green') && isPaceBowler(p.bowlingStyle)) score += 6;
-
-  return score;
-}
-
+/**
+ * Selects an AI franchise's Playing XI, role-based batting order, leadership,
+ * wicketkeeper, and phase-based bowling & fielding tactics using three separated
+ * decision engines:
+ *   A. Playing XI selection (`selectBalancedPlayingXI`)
+ *   B. Batting order selection (`buildBattingOrder`)
+ *   C. Bowling & tactical plan (`buildDefaultTactics` -> `buildBowlingPlan`)
+ */
 export function selectAIPlayingXI(
   squad: PlayerSummary[],
   personality: AIPersonality,
@@ -49,65 +35,38 @@ export function selectAIPlayingXI(
   wicketkeeperId: string;
   tactics: MatchTacticsPlan;
 } {
-  const available = squad
-    .filter((p) => (p.injuredUntilMatch ?? 0) < currentMatchNumber)
-    .sort((a, b) => scorePlayerForAI(b, personality, conditions) - scorePlayerForAI(a, personality, conditions));
+  // Decision A: Select balanced 11-player squad
+  const selected = selectBalancedPlayingXI(
+    squad,
+    personality,
+    conditions,
+    currentMatchNumber,
+    rules
+  );
 
-  const selected: PlayerSummary[] = [];
-  let overseasUsed = 0;
-
-  const tryAdd = (p: PlayerSummary | undefined) => {
-    if (!p) return false;
-    if (selected.some((s) => s.id === p.id)) return false;
-    if (p.isOverseas && overseasUsed >= rules.maxOverseasInXI) return false;
-    selected.push(p);
-    if (p.isOverseas) overseasUsed += 1;
-    return true;
-  };
-
-  // 1. Ensure at least 1 Wicketkeeper
-  tryAdd(available.find((p) => p.role === 'Wicketkeeper Batter'));
-
-  // 2. Ensure at least 5 bowling options
-  const bowlers = available.filter((p) => p.bowlingStyle !== 'None');
-  for (const b of bowlers) {
-    if (selected.filter((s) => s.bowlingStyle !== 'None').length >= rules.minBowlingOptions) break;
-    tryAdd(b);
-  }
-
-  // 3. Fill remaining slots up to 11 with highest-scored players
-  for (const p of available) {
-    if (selected.length >= rules.playingXISize) break;
-    tryAdd(p);
-  }
-
-  // Sort into logical T20 batting order
-  const roleOrder = (p: PlayerSummary): number => {
-    if (p.role === 'Opening Batter') return 1;
-    if (p.role === 'Top-order Batter') return 2;
-    if (p.role === 'Wicketkeeper Batter') return 3;
-    if (p.role === 'Middle-order Batter') return 4;
-    if (p.role === 'Batting All-rounder') return 5;
-    if (p.role === 'Finisher') return 6;
-    if (p.role === 'All-rounder') return 7;
-    if (p.role === 'Bowling All-rounder') return 8;
-    return 9;
-  };
-
-  const ordered = [...selected].sort((a, b) => {
-    const rDiff = roleOrder(a) - roleOrder(b);
-    if (rDiff !== 0) return rDiff;
-    return b.battingRating - a.battingRating;
-  });
-
+  // Decision B: Arrange into role-based T20 batting order (never sorted by OVR)
+  const battingOrder = buildBattingOrder(selected, conditions);
+  const playerMap = new Map(selected.map((p) => [p.id, p]));
+  const ordered = battingOrder.map((id) => playerMap.get(id)!).filter(Boolean);
   const playerIds = ordered.map((p) => p.id);
-  const wicketkeeperId =
-    ordered.find((p) => p.role === 'Wicketkeeper Batter')?.id || ordered[3]?.id || ordered[0].id;
-  const captainCandidates = [...ordered].sort((a, b) => b.overallRating - a.overallRating);
+
+  // Designate specialist wicketkeeper
+  const wkCandidates = ordered
+    .filter((p) => classifyPlayerRole(p).isWicketkeeper)
+    .sort((a, b) => b.overallRating - a.overallRating);
+  const wicketkeeperId = wkCandidates[0]?.id || ordered[3]?.id || ordered[0].id;
+
+  // Captain & Vice-Captain: leadership quality (composure + overallRating + experience)
+  const captainCandidates = [...ordered].sort((a, b) => {
+    const scoreA = a.overallRating * 0.7 + a.attributes.composure * 0.2 + Math.min(a.age, 34) * 0.3;
+    const scoreB = b.overallRating * 0.7 + b.attributes.composure * 0.2 + Math.min(b.age, 34) * 0.3;
+    return scoreB - scoreA;
+  });
   const captainId = captainCandidates[0].id;
   const viceCaptainId = captainCandidates[1]?.id || ordered[1].id;
 
-  const tactics = buildDefaultTactics(ordered, playerIds);
+  // Decision C: Independent bowling & tactical plan
+  const tactics = buildDefaultTactics(ordered, battingOrder, conditions);
   if (personality === 'aggressive') {
     tactics.battingApproach = { powerplay: 'Very Aggressive', middle: 'Aggressive', death: 'Very Aggressive' };
     tactics.bowlingPlan = { powerplay: 'Attacking', middle: 'Wicket-taking', death: 'Boundary protection' };
@@ -128,21 +87,20 @@ export function selectAIPlayingXI(
     tactics.fieldPresetsByPhase = { powerplay: 'Powerplay', middle: 'Defensive', death: 'Death Boundary' };
   }
 
-  // Self-verify against rules
+  // Self-verify against competition rules
   const squadMap = new Map(squad.map((p) => [p.id, p]));
   const check = validatePlayingXI(
-    { playerIds, battingOrder: playerIds, captainId, viceCaptainId, wicketkeeperId, currentMatchNumber },
+    { playerIds, battingOrder, captainId, viceCaptainId, wicketkeeperId, currentMatchNumber },
     squadMap,
     rules
   );
   if (!check.valid) {
-    // Fallback shouldn't happen with 25-player roster, but ensures safety
     throw new Error(`AI lineup invalid: ${check.errors.join('; ')}`);
   }
 
   return {
     playerIds,
-    battingOrder: playerIds,
+    battingOrder,
     captainId,
     viceCaptainId,
     wicketkeeperId,
