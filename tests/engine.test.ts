@@ -31,7 +31,8 @@ describe('Cricket Rules, Lineup Validation & Simulation Engine', () => {
     const squad = toSummary(FRANCHISES[0].id);
     const res = validateSquadComposition(squad);
     expect(res.valid).toBe(true);
-    expect(squad.length).toBe(25);
+    expect(squad.length).toBeGreaterThanOrEqual(15);
+    expect(squad.length).toBeLessThanOrEqual(25);
     expect(squad.filter((p) => p.isOverseas).length).toBeLessThanOrEqual(8);
   });
 

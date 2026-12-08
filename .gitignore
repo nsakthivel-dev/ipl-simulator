@@ -1,6 +1,7 @@
 node_modules
 dist
 data/pgdata
+data/pgdata_backup_*
 .env
 *.log
 .DS_Store

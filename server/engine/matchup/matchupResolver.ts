@@ -1,0 +1,157 @@
+import type { DeliveryRecord, PlayerSummary } from '../../../shared/types.js';
+import type { MatchPhase } from '../fielding.js';
+import type { ExecutedDelivery } from '../bowling/deliveryRegistry.js';
+import type { ExecutedShot } from '../batting/shotRegistry.js';
+import { getPlayerIntelligence } from '../../../shared/playerIntelligence.js';
+import {
+  getPrimaryTraitSpec,
+  getSecondaryTraitSpec,
+  resolveWeaknessSpec,
+  type TraitEffectSpec,
+} from '../traits/traitRegistry.js';
+
+export interface MatchupResolution {
+  boundaryMod: number;
+  dotMod: number;
+  wicketRiskMod: number;
+  adaptationBonus: number;
+  activatedNotes: string[];
+}
+
+function doesTraitActivate(
+  spec: TraitEffectSpec | null,
+  phase: MatchPhase,
+  delivery: ExecutedDelivery
+): boolean {
+  if (!spec) return false;
+  if (spec.phases && !spec.phases.includes(phase)) return false;
+  if (spec.triggerBowlerTypes && !spec.triggerBowlerTypes.includes(delivery.spec.category)) return false;
+  if (spec.triggerDeliveryFamilies && !spec.triggerDeliveryFamilies.includes(delivery.spec.family)) return false;
+  return true;
+}
+
+/**
+ * Two-way adaptation:
+ * Tracks how many balls the striker has faced from this bowler in this innings,
+ * plus whether the bowler is repeating the same delivery family.
+ */
+export function computeBatterAdaptation(
+  recentDeliveries: DeliveryRecord[],
+  inningsNumber: 1 | 2,
+  strikerId: string,
+  bowlerId: string,
+  repetitionPenalty: number
+): number {
+  let faced = 0;
+  for (const d of recentDeliveries) {
+    if (d.inningsNumber === inningsNumber && d.strikerId === strikerId && d.bowlerId === bowlerId) {
+      faced++;
+    }
+  }
+  const familiarity = Math.min(0.08, faced * 0.008);
+  const patternRead = repetitionPenalty * 0.45;
+  return Math.min(0.18, familiarity + patternRead);
+}
+
+export function resolveBatterBowlerMatchup(params: {
+  striker: PlayerSummary;
+  bowler: PlayerSummary;
+  phase: MatchPhase;
+  executedDelivery: ExecutedDelivery;
+  executedShot: ExecutedShot;
+  recentDeliveries: DeliveryRecord[];
+  inningsNumber: 1 | 2;
+}): MatchupResolution {
+  const { striker, bowler, phase, executedDelivery, executedShot, recentDeliveries, inningsNumber } = params;
+
+  const batIntel = getPlayerIntelligence(striker.id);
+  const bowlIntel = getPlayerIntelligence(bowler.id);
+
+  let boundaryDelta = 0;
+  let dotDelta = 0;
+  let wicketDelta = 0;
+  const activatedNotes: string[] = [];
+
+  // Batter traits (primary weighted > secondary, capped to avoid unlimited stacking)
+  const batPri = getPrimaryTraitSpec(batIntel?.primaryTrait);
+  const batSec = getSecondaryTraitSpec(batIntel?.secondaryTrait);
+  const batWeak = resolveWeaknessSpec(batIntel?.weakness);
+
+  if (doesTraitActivate(batPri, phase, executedDelivery)) {
+    boundaryDelta += batPri!.boundaryMod ?? 0;
+    dotDelta += batPri!.dotMod ?? 0;
+    wicketDelta += batPri!.wicketRiskMod ?? 0;
+    activatedNotes.push(batPri!.name);
+  }
+  if (doesTraitActivate(batSec, phase, executedDelivery)) {
+    boundaryDelta += (batSec!.boundaryMod ?? 0) * 0.75;
+    dotDelta += (batSec!.dotMod ?? 0) * 0.75;
+    wicketDelta += (batSec!.wicketRiskMod ?? 0) * 0.75;
+  }
+  if (doesTraitActivate(batWeak, phase, executedDelivery)) {
+    boundaryDelta += batWeak!.boundaryMod ?? 0;
+    dotDelta += batWeak!.dotMod ?? 0;
+    wicketDelta += batWeak!.wicketRiskMod ?? 0;
+  }
+
+  // Bowler traits
+  const bowlPri = getPrimaryTraitSpec(bowlIntel?.primaryTrait);
+  const bowlSec = getSecondaryTraitSpec(bowlIntel?.secondaryTrait);
+  const bowlWeak = resolveWeaknessSpec(bowlIntel?.weakness);
+
+  if (doesTraitActivate(bowlPri, phase, executedDelivery)) {
+    boundaryDelta += bowlPri!.boundaryMod ?? 0;
+    dotDelta += bowlPri!.dotMod ?? 0;
+    wicketDelta += bowlPri!.wicketRiskMod ?? 0;
+    activatedNotes.push(bowlPri!.name);
+  }
+  if (doesTraitActivate(bowlSec, phase, executedDelivery)) {
+    boundaryDelta += (bowlSec!.boundaryMod ?? 0) * 0.75;
+    dotDelta += (bowlSec!.dotMod ?? 0) * 0.75;
+    wicketDelta += (bowlSec!.wicketRiskMod ?? 0) * 0.75;
+  }
+  if (doesTraitActivate(bowlWeak, phase, executedDelivery)) {
+    boundaryDelta += bowlWeak!.boundaryMod ?? 0;
+    dotDelta += bowlWeak!.dotMod ?? 0;
+    wicketDelta += bowlWeak!.wicketRiskMod ?? 0;
+  }
+
+  // Handedness matchup (e.g. left-arm orthodox vs right-hander, or leg-spin vs left-hander)
+  if (striker.battingHand === 'Left' && bowler.bowlingStyle === 'Right-arm Offbreak') {
+    wicketDelta += 0.04;
+  } else if (striker.battingHand === 'Right' && bowler.bowlingStyle === 'Left-arm Orthodox') {
+    wicketDelta += 0.03;
+  }
+
+  // Execution & shot balance
+  const execDiff = executedShot.timingQuality - executedDelivery.executionQuality;
+  const adaptationBonus = computeBatterAdaptation(
+    recentDeliveries,
+    inningsNumber,
+    striker.id,
+    bowler.id,
+    executedDelivery.repetitionPenalty
+  );
+
+  if (executedDelivery.isFullToss) {
+    boundaryDelta += 0.14;
+    wicketDelta -= 0.06;
+  }
+
+  boundaryDelta += execDiff * 0.22 + adaptationBonus + (executedShot.shot.powerScale - 0.9) * 0.12;
+  wicketDelta += (executedShot.shot.risk - 0.35) * 0.14 - execDiff * 0.18 - adaptationBonus * 0.35;
+  dotDelta -= execDiff * 0.15 + adaptationBonus * 0.4;
+
+  // Bounded modifiers so no single matchup guarantees an outcome
+  const boundaryMod = Math.max(0.68, Math.min(1.42, 1 + boundaryDelta));
+  const dotMod = Math.max(0.70, Math.min(1.35, 1 + dotDelta));
+  const wicketRiskMod = Math.max(0.65, Math.min(1.48, 1 + wicketDelta));
+
+  return {
+    boundaryMod,
+    dotMod,
+    wicketRiskMod,
+    adaptationBonus,
+    activatedNotes,
+  };
+}

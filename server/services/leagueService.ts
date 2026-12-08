@@ -31,6 +31,7 @@ import { generateIPLSchedule } from '../engine/seasonEngine.js';
 import { generateDeterministicConditions } from '../engine/conditions.js';
 import { selectAIPlayingXI } from '../engine/aiManager.js';
 import { validatePlayingXI } from '../engine/lineupValidator.js';
+import { validateFieldPlacement } from '../engine/fielding.js';
 import { syncLeagueFixturesControl } from './fixtureEligibility.js';
 
 function makeRoomCode(): string {
@@ -195,7 +196,12 @@ export async function createLeague(params: {
 
   for (const f of FRANCHISES) {
     const squadId = `sq_${crypto.randomUUID()}`;
-    const fPlayers = allMasterPlayers.filter((p) => p.defaultFranchiseId === f.id);
+    const fPlayers = allMasterPlayers.filter(
+      (p) =>
+        p.defaultFranchiseId === f.id &&
+        !p.id.startsWith('plr-') &&
+        !p.id.startsWith('plr_')
+    );
 
     const summaryList: PlayerSummary[] = fPlayers.map((p) => {
       const a = attrMap.get(p.id)!;
@@ -496,6 +502,41 @@ export async function savePlayingXIAndTactics(params: {
     const err = new Error(validation.errors.join(' '));
     (err as any).validation = validation;
     throw err;
+  }
+
+  if (params.tactics) {
+    const rules = (league.rules as CompetitionRules) || DEFAULT_COMPETITION_RULES;
+    const ppToCheck = params.tactics.powerplayField ?? params.tactics.fieldPositions;
+    if (ppToCheck?.length) {
+      const ppCheck = validateFieldPlacement(ppToCheck, 0, {
+        powerplayOvers: rules.powerplayOvers,
+        oversPerInnings: rules.oversPerInnings,
+        autoCorrect: false,
+      });
+      if (!ppCheck.valid) {
+        throw new Error(ppCheck.reason || 'Invalid Powerplay field configuration.');
+      }
+    }
+    if (params.tactics.middleOversField?.length) {
+      const midCheck = validateFieldPlacement(params.tactics.middleOversField, 6, {
+        powerplayOvers: rules.powerplayOvers,
+        oversPerInnings: rules.oversPerInnings,
+        autoCorrect: false,
+      });
+      if (!midCheck.valid) {
+        throw new Error(midCheck.reason || 'Invalid Middle Overs field configuration.');
+      }
+    }
+    if (params.tactics.deathOversField?.length) {
+      const deathCheck = validateFieldPlacement(params.tactics.deathOversField, 15, {
+        powerplayOvers: rules.powerplayOvers,
+        oversPerInnings: rules.oversPerInnings,
+        autoCorrect: false,
+      });
+      if (!deathCheck.valid) {
+        throw new Error(deathCheck.reason || 'Invalid Death Overs field configuration.');
+      }
+    }
   }
 
   // Update squad default XI

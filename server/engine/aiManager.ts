@@ -6,7 +6,7 @@ import type {
   PlayerSummary,
 } from '../../shared/types.js';
 import { DEFAULT_COMPETITION_RULES } from '../../shared/types.js';
-import { FIELD_PRESETS } from './fielding.js';
+import { FIELD_PRESETS, validateFieldPlacement } from './fielding.js';
 import { buildDefaultTactics, isPaceBowler, isSpinBowler } from './tactics.js';
 import { validatePlayingXI } from './lineupValidator.js';
 
@@ -112,12 +112,20 @@ export function selectAIPlayingXI(
     tactics.battingApproach = { powerplay: 'Very Aggressive', middle: 'Aggressive', death: 'Very Aggressive' };
     tactics.bowlingPlan = { powerplay: 'Attacking', middle: 'Wicket-taking', death: 'Boundary protection' };
     tactics.fieldPreset = 'Attacking';
-    tactics.fieldPositions = FIELD_PRESETS.Attacking.map((fp) => ({ ...fp }));
+    tactics.powerplayField = validateFieldPlacement(FIELD_PRESETS.Attacking, 0, { autoCorrect: true }).positions;
+    tactics.middleOversField = validateFieldPlacement(FIELD_PRESETS.Balanced, 6, { autoCorrect: true }).positions;
+    tactics.deathOversField = validateFieldPlacement(FIELD_PRESETS['Death Boundary'], 15, { autoCorrect: true }).positions;
+    tactics.fieldPositions = tactics.powerplayField.map((fp) => ({ ...fp }));
+    tactics.fieldPresetsByPhase = { powerplay: 'Attacking', middle: 'Balanced', death: 'Death Boundary' };
   } else if (personality === 'defensive') {
     tactics.battingApproach = { powerplay: 'Balanced', middle: 'Balanced', death: 'Aggressive' };
     tactics.bowlingPlan = { powerplay: 'Containment', middle: 'Defensive', death: 'Boundary protection' };
-    tactics.fieldPreset = 'Balanced';
-    tactics.fieldPositions = FIELD_PRESETS.Balanced.map((fp) => ({ ...fp }));
+    tactics.fieldPreset = 'Powerplay';
+    tactics.powerplayField = validateFieldPlacement(FIELD_PRESETS.Powerplay, 0, { autoCorrect: true }).positions;
+    tactics.middleOversField = validateFieldPlacement(FIELD_PRESETS.Defensive, 6, { autoCorrect: true }).positions;
+    tactics.deathOversField = validateFieldPlacement(FIELD_PRESETS['Death Boundary'], 15, { autoCorrect: true }).positions;
+    tactics.fieldPositions = tactics.powerplayField.map((fp) => ({ ...fp }));
+    tactics.fieldPresetsByPhase = { powerplay: 'Powerplay', middle: 'Defensive', death: 'Death Boundary' };
   }
 
   // Self-verify against rules

@@ -1,12 +1,26 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { Play, ShieldCheck, AlertTriangle } from 'lucide-react';
+import {
+  Play,
+  ShieldCheck,
+  AlertTriangle,
+  ArrowUp,
+  ArrowDown,
+  Plus,
+  Minus,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Sparkles,
+  RotateCcw,
+} from 'lucide-react';
 import { Layout } from '../components/Layout';
-import { TeamLogo } from '../components/AssetImages';
+import { TeamLogo, PlayerAvatar } from '../components/AssetImages';
 import { CricketField2D } from '../components/CricketField2D';
 import { apiFetch } from '../lib/api';
-import { FRANCHISE_BY_ID } from '@shared/franchises';
+import { FRANCHISE_BY_ID, type PitchType } from '@shared/franchises';
 import { ASSET_MANIFEST } from '@shared/assetManifest';
+import { getPlayerIntelligence } from '@shared/playerIntelligence';
 import type {
   BowlingPlan,
   FieldPreset,
@@ -82,20 +96,75 @@ const PRESET_MAP: Record<FieldPreset, FielderPosition[]> = {
   ],
 };
 
+const PITCH_OPTIONS: Array<{ value: PitchType; label: string; desc: string }> = [
+  { value: 'batting-friendly', label: 'Batting-Friendly', desc: 'True bounce and clean strokeplay; rewards timing without guaranteeing boundaries.' },
+  { value: 'balanced', label: 'Balanced', desc: 'Even contest between bat and ball across Powerplay, Middle, and Death overs.' },
+  { value: 'spin-friendly', label: 'Spin-Friendly', desc: 'Extra grip and turn for wrist and finger spinners; rewards spin-dominant batters.' },
+  { value: 'pace-friendly', label: 'Pace-Friendly', desc: 'Seam movement, carry, and bounce assist quicks; challenges top-order technique.' },
+];
+
+const BATTING_DESC: Record<TeamBattingApproach, string> = {
+  Defensive: 'Prioritise wicket preservation, rotate strike, and avoid high-risk shots.',
+  Balanced: 'Balance wicket preservation with calculated scoring on favourable deliveries.',
+  Aggressive: 'Seek boundary opportunities proactively and raise scoring tempo.',
+  'Very Aggressive': 'Maximise scoring rate with high-intent boundary strokes.',
+};
+
+const BOWLING_DESC: Record<BowlingPlan, string> = {
+  Defensive: 'Protect boundaries and minimise scoring risk.',
+  Containment: 'Bowl tight stump-to-stump lines and dry up singles.',
+  'Boundary protection': 'Set deeper boundary riders and target wide yorkers/slower balls.',
+  'Wicket-taking': 'Attack stumps and edges with breakthroughs as primary goal.',
+  Attacking: 'Aggressive fields and high-reward variations to force dismissals.',
+};
+
 export function MatchPrepPage() {
   const { leagueId, fixtureId } = useParams();
   const navigate = useNavigate();
 
   const [overview, setOverview] = useState<any>(null);
   const [prep, setPrep] = useState<any>(null);
-  const [batPP, setBatPP] = useState<TeamBattingApproach>('Aggressive');
+
+  // Playing XI state
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [captainId, setCaptainId] = useState<string>('');
+  const [wicketkeeperId, setWicketkeeperId] = useState<string>('');
+
+  // Pitch state
+  const [pitchType, setPitchType] = useState<PitchType>('balanced');
+
+  // Phase-wise Batting & Bowling strategy
+  const [batPP, setBatPP] = useState<TeamBattingApproach>('Balanced');
   const [batMid, setBatMid] = useState<TeamBattingApproach>('Balanced');
-  const [batDeath, setBatDeath] = useState<TeamBattingApproach>('Very Aggressive');
+  const [batDeath, setBatDeath] = useState<TeamBattingApproach>('Aggressive');
+
   const [bowlPP, setBowlPP] = useState<BowlingPlan>('Wicket-taking');
   const [bowlMid, setBowlMid] = useState<BowlingPlan>('Containment');
   const [bowlDeath, setBowlDeath] = useState<BowlingPlan>('Boundary protection');
-  const [fieldPreset, setFieldPreset] = useState<FieldPreset>('Powerplay');
-  const [fieldPositions, setFieldPositions] = useState<FielderPosition[]>(PRESET_MAP.Powerplay);
+
+  const [showAdvBowl, setShowAdvBowl] = useState(false);
+  const [paceOrSpinBias, setPaceOrSpinBias] = useState<'balanced' | 'pace' | 'spin'>('balanced');
+  const [yorkerUsage, setYorkerUsage] = useState<'low' | 'balanced' | 'high'>('balanced');
+  const [slowerBallUsage, setSlowerBallUsage] = useState<'low' | 'balanced' | 'high'>('balanced');
+  const [bouncerUsage, setBouncerUsage] = useState<'low' | 'balanced' | 'high'>('balanced');
+
+  // Phase-wise Field Configuration
+  const [activeFieldPhase, setActiveFieldPhase] = useState<'powerplay' | 'middle' | 'death'>('powerplay');
+  const [fieldPresetsByPhase, setFieldPresetsByPhase] = useState<{
+    powerplay: FieldPreset;
+    middle: FieldPreset;
+    death: FieldPreset;
+  }>({ powerplay: 'Powerplay', middle: 'Balanced', death: 'Death Boundary' });
+  const [powerplayField, setPowerplayField] = useState<FielderPosition[]>(() =>
+    PRESET_MAP.Powerplay.map((f) => ({ ...f }))
+  );
+  const [middleOversField, setMiddleOversField] = useState<FielderPosition[]>(() =>
+    PRESET_MAP.Balanced.map((f) => ({ ...f }))
+  );
+  const [deathOversField, setDeathOversField] = useState<FielderPosition[]>(() =>
+    PRESET_MAP['Death Boundary'].map((f) => ({ ...f }))
+  );
+
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -106,10 +175,72 @@ export function MatchPrepPage() {
         apiFetch(`/api/leagues/${leagueId}`),
         apiFetch(`/api/leagues/${leagueId}/fixtures/${fixtureId}/prep`),
       ]);
+
+      // Redirect already-started matches directly to Live Match
+      if (pr.matchStatus === 'in_progress' || pr.matchStatus === 'paused' || pr.fixture?.status === 'IN_PROGRESS' || pr.fixture?.status === 'PAUSED') {
+        navigate(`/league/${leagueId}/match/${fixtureId}`, { replace: true });
+        return;
+      }
+      if (pr.fixture?.status === 'COMPLETED' || pr.matchStatus === 'completed') {
+        navigate(`/league/${leagueId}/match/${fixtureId}/result`, { replace: true });
+        return;
+      }
+
       setOverview(ov);
       setPrep(pr);
+
+      const myId = ov.myFranchiseId;
+      const isHome = pr.fixture.homeFranchiseId === myId;
+      const mySquad = isHome ? pr.homeSquad : pr.awaySquad;
+      const savedXi = (pr.playingXis || []).find((x: any) => x.franchiseId === myId);
+      const savedTacRow = (pr.tactics || []).find((t: any) => t.franchiseId === myId);
+      const savedTac = savedTacRow?.tactics || mySquad?.squadMeta?.defaultTactics;
+
+      if (pr.conditions?.pitchType) {
+        setPitchType(pr.conditions.pitchType);
+      }
+
+      if (savedXi?.playerIds?.length === 11) {
+        setSelectedIds(savedXi.battingOrder?.length === 11 ? savedXi.battingOrder : savedXi.playerIds);
+        setCaptainId(savedXi.captainId);
+        setWicketkeeperId(savedXi.wicketkeeperId);
+      } else if (mySquad?.players) {
+        const defaultXi = mySquad.players.filter((p: any) => p.inPlayingXI).slice(0, 11);
+        const initial = defaultXi.length === 11 ? defaultXi : mySquad.players.slice(0, 11);
+        setSelectedIds(initial.map((p: any) => p.id));
+        setCaptainId(mySquad.squadMeta?.captainId || initial[0]?.id || '');
+        setWicketkeeperId(
+          mySquad.squadMeta?.wicketkeeperId ||
+            initial.find((p: any) => p.role === 'Wicketkeeper Batter')?.id ||
+            initial[0]?.id ||
+            ''
+        );
+      }
+
+      if (savedTac) {
+        if (savedTac.battingApproach) {
+          setBatPP(savedTac.battingApproach.powerplay || 'Balanced');
+          setBatMid(savedTac.battingApproach.middle || 'Balanced');
+          setBatDeath(savedTac.battingApproach.death || 'Aggressive');
+        }
+        if (savedTac.bowlingPlan) {
+          setBowlPP(savedTac.bowlingPlan.powerplay || 'Wicket-taking');
+          setBowlMid(savedTac.bowlingPlan.middle || 'Containment');
+          setBowlDeath(savedTac.bowlingPlan.death || 'Boundary protection');
+        }
+        if (savedTac.powerplayField?.length) setPowerplayField(savedTac.powerplayField);
+        if (savedTac.middleOversField?.length) setMiddleOversField(savedTac.middleOversField);
+        if (savedTac.deathOversField?.length) setDeathOversField(savedTac.deathOversField);
+        if (savedTac.fieldPresetsByPhase) setFieldPresetsByPhase(savedTac.fieldPresetsByPhase);
+        if (savedTac.bowlingPreferences) {
+          setPaceOrSpinBias(savedTac.bowlingPreferences.paceOrSpinBias || 'balanced');
+          setYorkerUsage(savedTac.bowlingPreferences.yorkerUsage || 'balanced');
+          setSlowerBallUsage(savedTac.bowlingPreferences.slowerBallUsage || 'balanced');
+          setBouncerUsage(savedTac.bowlingPreferences.bouncerUsage || 'balanced');
+        }
+      }
     })();
-  }, [leagueId, fixtureId]);
+  }, [leagueId, fixtureId, navigate]);
 
   if (!overview || !prep) {
     return (
@@ -127,29 +258,86 @@ export function MatchPrepPage() {
   const myFranchise = FRANCHISE_BY_ID[myId];
   const oppFranchise = FRANCHISE_BY_ID[oppId];
   const mySquad = isHome ? prep.homeSquad : prep.awaySquad;
-  const oppSquad = isHome ? prep.awaySquad : prep.homeSquad;
+  const allPlayers: any[] = mySquad?.players || [];
+  const playerMap = new Map(allPlayers.map((p) => [p.id, p]));
 
-  const xiPlayers = mySquad.players.slice(0, 11);
-  const bowlers = xiPlayers.filter((p: any) => p.bowlingStyle !== 'None');
+  const xiPlayers = selectedIds.map((id) => playerMap.get(id)).filter(Boolean);
+  const benchPlayers = allPlayers.filter((p) => !selectedIds.includes(p.id));
+  const overseasCount = xiPlayers.filter((p) => p.isOverseas).length;
+  const wkCount = xiPlayers.filter((p) => p.role === 'Wicketkeeper Batter').length;
+  const bowlers = xiPlayers.filter((p) => p.bowlingStyle !== 'None');
 
-  const handleConfirmAndPlay = async () => {
+  const countOut = (pos: FielderPosition[]) =>
+    pos.filter((p) => !p.isWicketkeeper && !p.isBowler && p.distance > 0.56).length;
+
+  const xiErrors: string[] = [];
+  if (xiPlayers.length !== 11) xiErrors.push(`Select exactly 11 players (${xiPlayers.length}/11).`);
+  if (overseasCount > 4) xiErrors.push(`Max 4 overseas players allowed (${overseasCount} selected).`);
+  if (wkCount < 1) xiErrors.push('Select at least 1 Wicketkeeper Batter.');
+  if (bowlers.length < 5) xiErrors.push(`Select at least 5 bowling options (${bowlers.length}/5).`);
+  if (!captainId || !selectedIds.includes(captainId)) xiErrors.push('Select a Captain from the Playing XI.');
+  if (!wicketkeeperId || !selectedIds.includes(wicketkeeperId)) xiErrors.push('Select a Wicketkeeper from the Playing XI.');
+  if (countOut(powerplayField) > 2) xiErrors.push(`Powerplay field max 2 outside (${countOut(powerplayField)} placed).`);
+  if (countOut(middleOversField) > 5) xiErrors.push(`Middle Overs field max 5 outside (${countOut(middleOversField)} placed).`);
+  if (countOut(deathOversField) > 5) xiErrors.push(`Death Overs field max 5 outside (${countOut(deathOversField)} placed).`);
+
+  const togglePlayer = (pid: string) => {
+    if (selectedIds.includes(pid)) {
+      const next = selectedIds.filter((id) => id !== pid);
+      setSelectedIds(next);
+      if (captainId === pid) setCaptainId(next[0] || '');
+      if (wicketkeeperId === pid) setWicketkeeperId(next[0] || '');
+    } else if (selectedIds.length < 11) {
+      setSelectedIds([...selectedIds, pid]);
+    }
+  };
+
+  const moveOrder = (idx: number, dir: -1 | 1) => {
+    const target = idx + dir;
+    if (target < 0 || target >= selectedIds.length) return;
+    const copy = [...selectedIds];
+    [copy[idx], copy[target]] = [copy[target], copy[idx]];
+    setSelectedIds(copy);
+  };
+
+  const handleResetDefaults = () => {
+    setPitchType(myFranchise?.defaultPitch || 'balanced');
+    setBatPP('Balanced');
+    setBatMid('Balanced');
+    setBatDeath('Aggressive');
+    setBowlPP('Wicket-taking');
+    setBowlMid('Containment');
+    setBowlDeath('Boundary protection');
+    setFieldPresetsByPhase({ powerplay: 'Powerplay', middle: 'Balanced', death: 'Death Boundary' });
+    setPowerplayField(PRESET_MAP.Powerplay.map((f) => ({ ...f })));
+    setMiddleOversField(PRESET_MAP.Balanced.map((f) => ({ ...f })));
+    setDeathOversField(PRESET_MAP['Death Boundary'].map((f) => ({ ...f })));
+    setPaceOrSpinBias('balanced');
+    setYorkerUsage('balanced');
+    setSlowerBallUsage('balanced');
+    setBouncerUsage('balanced');
+  };
+
+  const handleConfirmAndProceedToToss = async () => {
     setError('');
+    if (xiErrors.length > 0) {
+      setError(xiErrors.join(' '));
+      return;
+    }
     setSaving(true);
     try {
-      const playerIds = xiPlayers.map((p: any) => p.id);
-      const captainId = mySquad.squadMeta?.captainId || playerIds[0];
-      const viceCaptainId = mySquad.squadMeta?.viceCaptainId || playerIds[1];
-      const wicketkeeperId =
-        mySquad.squadMeta?.wicketkeeperId ||
-        xiPlayers.find((p: any) => p.role === 'Wicketkeeper Batter')?.id ||
-        playerIds[0];
+      await apiFetch(`/api/leagues/${leagueId}/fixtures/${fixtureId}/prep/pitch`, {
+        method: 'POST',
+        body: JSON.stringify({ pitchType }),
+      });
 
+      const viceCaptainId = selectedIds.find((id) => id !== captainId) || captainId;
       await apiFetch(`/api/leagues/${leagueId}/squad/${myId}/xi`, {
         method: 'POST',
         body: JSON.stringify({
           fixtureId,
-          playerIds,
-          battingOrder: playerIds,
+          playerIds: selectedIds,
+          battingOrder: selectedIds,
           captainId,
           viceCaptainId,
           wicketkeeperId,
@@ -158,16 +346,27 @@ export function MatchPrepPage() {
             batterApproaches: {},
             bowlingPlan: { powerplay: bowlPP, middle: bowlMid, death: bowlDeath },
             deliveryStrategy: 'Good length',
-            openingBowlers: [bowlers[0]?.id || playerIds[9], bowlers[1]?.id || playerIds[10]],
+            openingBowlers: [bowlers[0]?.id || selectedIds[9], bowlers[1]?.id || selectedIds[10]],
             powerplayBowlers: bowlers.slice(0, 3).map((b: any) => b.id),
             middleBowlers: bowlers.slice(1, 5).map((b: any) => b.id),
             deathBowlers: bowlers.slice(0, 3).map((b: any) => b.id),
-            fieldPreset,
-            fieldPositions,
+            fieldPreset: fieldPresetsByPhase.powerplay,
+            fieldPositions: powerplayField,
+            powerplayField,
+            middleOversField,
+            deathOversField,
+            fieldPresetsByPhase,
+            bowlingPreferences: {
+              paceOrSpinBias,
+              yorkerUsage,
+              slowerBallUsage,
+              bouncerUsage,
+            },
+            preparationCompleted: true,
           },
         }),
       });
-      navigate(`/league/${leagueId}/match/${fixtureId}`);
+      navigate(`/league/${leagueId}/match/${fixtureId}/toss`);
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -175,151 +374,458 @@ export function MatchPrepPage() {
     }
   };
 
-  const pitchImg = ASSET_MANIFEST.pitches[cond?.pitchType as keyof typeof ASSET_MANIFEST.pitches] || ASSET_MANIFEST.pitches.balanced;
-  const stadiumImg = cond?.weather === 'Rain-affected'
-    ? ASSET_MANIFEST.stadiums.rain
-    : cond?.dayNight
-      ? ASSET_MANIFEST.stadiums.night
-      : ASSET_MANIFEST.stadiums.day;
+  const pitchImg = ASSET_MANIFEST.pitches[pitchType as keyof typeof ASSET_MANIFEST.pitches] || ASSET_MANIFEST.pitches.balanced;
+  const stadiumImg = cond?.weather === 'Rain-affected' ? ASSET_MANIFEST.stadiums.rain : ASSET_MANIFEST.stadiums.night;
 
   return (
     <Layout leagueId={leagueId} franchiseId={myId}>
       <div className="space-y-5">
-        <div className="bg-[#111622] border border-slate-800 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <TeamLogo franchiseId={myFranchise.id} src={myFranchise.assets.logo} alt={myFranchise.code} className="w-12 h-12 object-contain" />
-            <div>
-              <div className="text-xs text-amber-400 font-semibold uppercase">{fx.scheduledLabel}</div>
-              <h1 className="text-xl font-extrabold text-white">
-                {myFranchise.name} vs {oppFranchise.name}
-              </h1>
-              <div className="text-xs text-slate-400">{fx.venue}</div>
-            </div>
-          </div>
-          <button
-            onClick={handleConfirmAndPlay}
-            disabled={saving}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm"
-          >
-            <Play className="w-4 h-4" />
-            <span>{saving ? 'Saving Plan...' : 'Confirm & Enter Match Centre'}</span>
-          </button>
+        {/* Step Progress Indicator */}
+        <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider">
+          <span className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950">01 Preparation</span>
+          <span className="text-slate-600">→</span>
+          <span className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400">02 Toss</span>
+          <span className="text-slate-600">→</span>
+          <span className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400">03 Live Match</span>
         </div>
 
-        {error && (
-          <div className="p-3 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 text-sm flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4" />
-            <span>{error}</span>
+        {/* 1. Match Overview Banner */}
+        <div className="relative rounded-2xl overflow-hidden border border-slate-800 bg-[#111622] p-5">
+          <img src={stadiumImg} alt="Stadium" className="absolute inset-0 w-full h-full object-cover opacity-20" />
+          <div className="relative flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-4">
+              <TeamLogo franchiseId={myFranchise?.id} src={myFranchise?.assets.logo} alt={myFranchise?.code || ''} className="w-12 h-12 object-contain" />
+              <div>
+                <div className="text-xs uppercase tracking-wider text-amber-400 font-bold">
+                  {fx.scheduledLabel} • {fx.stage} • {fx.venue}
+                </div>
+                <h1 className="text-xl sm:text-2xl font-extrabold text-white">
+                  {myFranchise?.name} vs {oppFranchise?.name}
+                </h1>
+                <div className="text-xs text-slate-300 mt-1">
+                  Weather: {cond?.weather || 'Clear'} • Boundaries: {cond?.boundaryStraight || 72}m / {cond?.boundarySquare || 68}m
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleResetDefaults}
+                className="px-3 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center gap-1.5"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Reset Defaults
+              </button>
+              <button
+                onClick={handleConfirmAndProceedToToss}
+                disabled={saving || xiErrors.length > 0}
+                className="px-5 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-extrabold text-sm flex items-center gap-2"
+              >
+                <Play className="w-4 h-4" />
+                {saving ? 'Saving...' : 'Confirm & Proceed to Toss'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {(error || xiErrors.length > 0) && (
+          <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{error || xiErrors[0]}</span>
           </div>
         )}
 
-        <div className="grid lg:grid-cols-3 gap-5">
-          {/* Pitch & Conditions */}
-          <div className="bg-[#111622] border border-slate-800 rounded-xl p-4 space-y-3">
-            <h2 className="text-sm font-bold text-white">Pitch &amp; Match Conditions</h2>
-            <img src={stadiumImg} alt="Stadium" className="w-full h-28 object-cover rounded-lg border border-slate-800" />
-            <div className="flex items-center gap-3 bg-slate-900 p-3 rounded-lg border border-slate-800">
-              <img src={pitchImg} alt="Pitch" className="w-20 h-12 rounded object-cover" />
-              <div className="text-xs space-y-0.5">
-                <div className="font-bold text-amber-400 capitalize">{cond?.pitchType} Pitch</div>
-                <div className="text-slate-300">Weather: {cond?.weather}</div>
-                <div className="text-slate-400">Dew: {Math.round((cond?.dewFactor || 0) * 100)}% • {cond?.dayNight ? 'Night' : 'Day'}</div>
+        {/* 2. Playing XI Management */}
+        <div className="grid lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-7 bg-[#111622] border border-slate-800 rounded-xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-white">
+                Playing XI ({xiPlayers.length}/11) • OS: {overseasCount}/4 • WK: {wkCount} • Bowl: {bowlers.length}/5
+              </h2>
+              <div className="flex items-center gap-2 text-xs">
+                <label className="text-slate-400">
+                  C:
+                  <select
+                    value={captainId}
+                    onChange={(e) => setCaptainId(e.target.value)}
+                    className="ml-1 px-2 py-1 rounded bg-slate-900 border border-slate-700 text-white"
+                  >
+                    {xiPlayers.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="text-slate-400">
+                  WK:
+                  <select
+                    value={wicketkeeperId}
+                    onChange={(e) => setWicketkeeperId(e.target.value)}
+                    className="ml-1 px-2 py-1 rounded bg-slate-900 border border-slate-700 text-white"
+                  >
+                    {xiPlayers.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                  </select>
+                </label>
               </div>
             </div>
-            <div className="text-xs text-slate-400">
-              Boundaries: {cond?.boundaryStraight}m straight / {cond?.boundarySquare}m square
+
+            <div className="space-y-1.5 max-h-[360px] overflow-y-auto pr-1">
+              {xiPlayers.map((p, idx) => {
+                const intel = getPlayerIntelligence(p.id);
+                return (
+                  <div
+                    key={p.id}
+                    className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-900/90 border border-slate-800 text-xs"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-5 text-center font-mono font-bold text-amber-400">{idx + 1}</span>
+                      <PlayerAvatar src={p.portraitUrl} playerId={p.id} alt={p.name} className="w-7 h-7 rounded-full object-cover" />
+                      <div className="min-w-0">
+                        <div className="font-bold text-white truncate">
+                          {p.name} {p.id === captainId ? '(C)' : ''} {p.id === wicketkeeperId ? '(WK)' : ''}
+                        </div>
+                        <div className="text-[11px] text-slate-400 truncate">
+                          {p.role} • {p.nationality} • OVR {intel?.ovr ?? p.overallRating}
+                          {intel ? ` • ${intel.primaryTrait}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button type="button" onClick={() => moveOrder(idx, -1)} className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300">
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button type="button" onClick={() => moveOrder(idx, 1)} className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300">
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                      <button type="button" onClick={() => togglePlayer(p.id)} className="p-1 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-300">
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
+          </div>
+
+          <div className="lg:col-span-5 bg-[#111622] border border-slate-800 rounded-xl p-4 space-y-3">
+            <h2 className="text-sm font-bold text-white">Available Bench ({benchPlayers.length})</h2>
+            <div className="space-y-1.5 max-h-[360px] overflow-y-auto pr-1">
+              {benchPlayers.map((p) => {
+                const intel = getPlayerIntelligence(p.id);
+                const unavailable = (p.injuredUntilMatch ?? 0) >= fx.matchNumber;
+                return (
+                  <div
+                    key={p.id}
+                    className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-900/60 border border-slate-800/80 text-xs"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <PlayerAvatar src={p.portraitUrl} playerId={p.id} alt={p.name} className="w-7 h-7 rounded-full object-cover" />
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-200 truncate">{p.name}</div>
+                        <div className="text-[11px] text-slate-400 truncate">
+                          {p.role} • OVR {intel?.ovr ?? p.overallRating} {p.isOverseas ? '• OS' : ''}
+                          {unavailable ? ' • Injured' : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={unavailable || selectedIds.length >= 11}
+                      onClick={() => togglePlayer(p.id)}
+                      className="p-1.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 disabled:opacity-30 text-emerald-300"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* 3. Home Ground & Pitch Selection */}
+        <div className="bg-[#111622] border border-slate-800 rounded-xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-white">Home Ground &amp; Pitch Profile</h2>
+              <p className="text-xs text-slate-400">
+                Venue: {fx.venue} • Home Ground: {FRANCHISE_BY_ID[fx.homeFranchiseId]?.homeStadium}
+              </p>
+            </div>
+            <img src={pitchImg} alt={pitchType} className="h-10 w-24 rounded object-cover border border-slate-700" />
+          </div>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {PITCH_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => setPitchType(opt.value)}
+                className={`text-left p-3 rounded-xl border transition ${
+                  pitchType === opt.value
+                    ? 'bg-amber-500/15 border-amber-500 text-white'
+                    : 'bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700'
+                }`}
+              >
+                <div className="text-xs font-bold uppercase tracking-wider text-amber-300">{opt.label}</div>
+                <div className="text-[11px] text-slate-400 mt-1">{opt.desc}</div>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* 4 & 5. Phase-Wise Batting, Bowling & 3-Phase Field Placement */}
+        <div className="grid lg:grid-cols-12 gap-5">
+          {/* Phase-Wise Strategies */}
+          <div className="lg:col-span-6 bg-[#111622] border border-slate-800 rounded-xl p-4 space-y-4">
+            <h2 className="text-sm font-bold text-white">Phase-Wise Batting &amp; Bowling Strategy</h2>
+
+            <div className="space-y-3">
+              <div className="text-xs font-bold uppercase tracking-wider text-sky-400">Batting Aggression</div>
+              {[
+                { label: 'Powerplay (1-6)', val: batPP, set: setBatPP },
+                { label: 'Middle Overs (7-15)', val: batMid, set: setBatMid },
+                { label: 'Death Overs (16-20)', val: batDeath, set: setBatDeath },
+              ].map((row) => (
+                <div key={row.label} className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800 space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-200">{row.label}</span>
+                    <select
+                      value={row.val}
+                      onChange={(e) => row.set(e.target.value as TeamBattingApproach)}
+                      className="px-2.5 py-1 rounded bg-slate-950 border border-slate-700 text-white"
+                    >
+                      <option>Defensive</option>
+                      <option>Balanced</option>
+                      <option>Aggressive</option>
+                      <option>Very Aggressive</option>
+                    </select>
+                  </div>
+                  <div className="text-[11px] text-slate-400">{BATTING_DESC[row.val]}</div>
+                </div>
+              ))}
+            </div>
+
+            <div className="space-y-3 pt-2 border-t border-slate-800">
+              <div className="text-xs font-bold uppercase tracking-wider text-emerald-400">Bowling Strategy</div>
+              {[
+                { label: 'Powerplay (1-6)', val: bowlPP, set: setBowlPP },
+                { label: 'Middle Overs (7-15)', val: bowlMid, set: setBowlMid },
+                { label: 'Death Overs (16-20)', val: bowlDeath, set: setBowlDeath },
+              ].map((row) => (
+                <div key={row.label} className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800 space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-200">{row.label}</span>
+                    <select
+                      value={row.val}
+                      onChange={(e) => row.set(e.target.value as BowlingPlan)}
+                      className="px-2.5 py-1 rounded bg-slate-950 border border-slate-700 text-white"
+                    >
+                      <option>Defensive</option>
+                      <option>Containment</option>
+                      <option>Boundary protection</option>
+                      <option>Wicket-taking</option>
+                      <option>Attacking</option>
+                    </select>
+                  </div>
+                  <div className="text-[11px] text-slate-400">{BOWLING_DESC[row.val]}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* Collapsible Advanced Bowling Preferences */}
             <div className="pt-2 border-t border-slate-800">
-              <div className="text-xs font-bold text-white mb-1">Opponent Snapshot ({oppFranchise.code})</div>
-              <div className="text-xs text-slate-400">
-                Top Batters: {oppSquad.players.slice(0, 3).map((p: any) => p.name).join(', ')}
+              <button
+                type="button"
+                onClick={() => setShowAdvBowl(!showAdvBowl)}
+                className="w-full flex items-center justify-between text-xs font-semibold text-slate-300 hover:text-white"
+              >
+                <span>Advanced Bowling Preferences</span>
+                {showAdvBowl ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
+              {showAdvBowl && (
+                <div className="grid grid-cols-2 gap-2.5 mt-3 text-xs">
+                  <label className="text-slate-400">
+                    Pace / Spin Bias
+                    <select value={paceOrSpinBias} onChange={(e) => setPaceOrSpinBias(e.target.value as any)} className="mt-1 w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-white">
+                      <option value="balanced">Balanced</option>
+                      <option value="pace">Pace Focus</option>
+                      <option value="spin">Spin Focus</option>
+                    </select>
+                  </label>
+                  <label className="text-slate-400">
+                    Yorker Usage
+                    <select value={yorkerUsage} onChange={(e) => setYorkerUsage(e.target.value as any)} className="mt-1 w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-white">
+                      <option value="low">Low</option>
+                      <option value="balanced">Balanced</option>
+                      <option value="high">High</option>
+                    </select>
+                  </label>
+                  <label className="text-slate-400">
+                    Slower-Ball Usage
+                    <select value={slowerBallUsage} onChange={(e) => setSlowerBallUsage(e.target.value as any)} className="mt-1 w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-white">
+                      <option value="low">Low</option>
+                      <option value="balanced">Balanced</option>
+                      <option value="high">High</option>
+                    </select>
+                  </label>
+                  <label className="text-slate-400">
+                    Bouncer Usage
+                    <select value={bouncerUsage} onChange={(e) => setBouncerUsage(e.target.value as any)} className="mt-1 w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-white">
+                      <option value="low">Low</option>
+                      <option value="balanced">Balanced</option>
+                      <option value="high">High</option>
+                    </select>
+                  </label>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 3 Independent Phase-Wise Field Configurations */}
+          <div className="lg:col-span-6 bg-[#111622] border border-slate-800 rounded-xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-white">3-Phase Field Placement</h2>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const aiPreset: FieldPreset =
+                      activeFieldPhase === 'powerplay'
+                        ? 'Powerplay'
+                        : activeFieldPhase === 'middle'
+                          ? pitchType === 'spin-friendly' ? 'Attacking' : 'Balanced'
+                          : 'Death Boundary';
+                    setFieldPresetsByPhase((prev) => ({ ...prev, [activeFieldPhase]: aiPreset }));
+                    const cloned = PRESET_MAP[aiPreset].map((f) => ({ ...f }));
+                    if (activeFieldPhase === 'powerplay') setPowerplayField(cloned);
+                    else if (activeFieldPhase === 'middle') setMiddleOversField(cloned);
+                    else setDeathOversField(cloned);
+                  }}
+                  className="px-2 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 text-[11px] font-semibold text-amber-300 flex items-center gap-1"
+                >
+                  <Sparkles className="w-3 h-3" /> AI Recommended
+                </button>
+                {activeFieldPhase !== 'powerplay' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const src = activeFieldPhase === 'death' ? middleOversField : powerplayField;
+                      const cloned = src.map((f) => ({ ...f }));
+                      if (activeFieldPhase === 'middle') setMiddleOversField(cloned);
+                      else setDeathOversField(cloned);
+                    }}
+                    className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 flex items-center gap-1"
+                  >
+                    <Copy className="w-3 h-3" /> Copy Prev
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const defPreset: FieldPreset =
+                      activeFieldPhase === 'powerplay'
+                        ? 'Powerplay'
+                        : activeFieldPhase === 'middle'
+                          ? 'Balanced'
+                          : 'Death Boundary';
+                    setFieldPresetsByPhase((prev) => ({ ...prev, [activeFieldPhase]: defPreset }));
+                    const cloned = PRESET_MAP[defPreset].map((f) => ({ ...f }));
+                    if (activeFieldPhase === 'powerplay') setPowerplayField(cloned);
+                    else if (activeFieldPhase === 'middle') setMiddleOversField(cloned);
+                    else setDeathOversField(cloned);
+                  }}
+                  className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200"
+                >
+                  Reset Phase
+                </button>
               </div>
             </div>
-          </div>
 
-          {/* Batting & Bowling Tactics */}
-          <div className="bg-[#111622] border border-slate-800 rounded-xl p-4 space-y-4">
-            <h2 className="text-sm font-bold text-white">Phase Tactical Plan</h2>
-            <div className="space-y-2">
-              <div className="text-xs font-semibold text-sky-400 uppercase">Batting Aggression</div>
-              {[
-                ['Powerplay (1-6)', batPP, setBatPP],
-                ['Middle (7-15)', batMid, setBatMid],
-                ['Death (16-20)', batDeath, setBatDeath],
-              ].map(([label, val, setter]: any) => (
-                <div key={label} className="flex items-center justify-between gap-2">
-                  <span className="text-xs text-slate-300">{label}</span>
-                  <select
-                    value={val}
-                    onChange={(e) => setter(e.target.value)}
-                    className="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-xs text-white"
-                  >
-                    <option>Defensive</option>
-                    <option>Balanced</option>
-                    <option>Aggressive</option>
-                    <option>Very Aggressive</option>
-                  </select>
-                </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {([
+                { key: 'powerplay', label: 'Powerplay (1-6)' },
+                { key: 'middle', label: 'Middle (7-15)' },
+                { key: 'death', label: 'Death (16-20)' },
+              ] as const).map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setActiveFieldPhase(tab.key)}
+                  className={`py-1.5 px-2 rounded-lg text-xs font-semibold border transition ${
+                    activeFieldPhase === tab.key
+                      ? 'bg-amber-500/20 border-amber-500 text-amber-300'
+                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
               ))}
             </div>
 
-            <div className="space-y-2 pt-3 border-t border-slate-800">
-              <div className="text-xs font-semibold text-emerald-400 uppercase">Bowling Plan</div>
-              {[
-                ['Powerplay (1-6)', bowlPP, setBowlPP],
-                ['Middle (7-15)', bowlMid, setBowlMid],
-                ['Death (16-20)', bowlDeath, setBowlDeath],
-              ].map(([label, val, setter]: any) => (
-                <div key={label} className="flex items-center justify-between gap-2">
-                  <span className="text-xs text-slate-300">{label}</span>
-                  <select
-                    value={val}
-                    onChange={(e) => setter(e.target.value)}
-                    className="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-xs text-white"
-                  >
-                    <option>Attacking</option>
-                    <option>Wicket-taking</option>
-                    <option>Containment</option>
-                    <option>Boundary protection</option>
-                    <option>Defensive</option>
-                  </select>
-                </div>
-              ))}
-            </div>
-
-            <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 shrink-0" />
-              <span>Playing XI validated (11 players ready).</span>
-            </div>
-          </div>
-
-          {/* 2D Field Placement */}
-          <div className="bg-[#111622] border border-slate-800 rounded-xl p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold text-white">2D Field Placement</h2>
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-400">
+                Preset ({activeFieldPhase === 'powerplay' ? 'Max 2 outside' : 'Max 5 outside'})
+              </span>
               <select
-                value={fieldPreset}
+                value={fieldPresetsByPhase[activeFieldPhase]}
                 onChange={(e) => {
                   const p = e.target.value as FieldPreset;
-                  setFieldPreset(p);
-                  setFieldPositions(PRESET_MAP[p].map((f) => ({ ...f })));
+                  setFieldPresetsByPhase((prev) => ({ ...prev, [activeFieldPhase]: p }));
+                  const cloned = PRESET_MAP[p].map((f) => ({ ...f }));
+                  if (activeFieldPhase === 'powerplay') setPowerplayField(cloned);
+                  else if (activeFieldPhase === 'middle') setMiddleOversField(cloned);
+                  else setDeathOversField(cloned);
                 }}
                 className="px-2.5 py-1 rounded bg-slate-900 border border-slate-700 text-xs text-white"
               >
-                {Object.keys(PRESET_MAP).map((k) => (
-                  <option key={k} value={k}>
-                    {k}
-                  </option>
-                ))}
+                {Object.keys(PRESET_MAP)
+                  .filter((k) => activeFieldPhase !== 'powerplay' || k === 'Powerplay' || k === 'Attacking')
+                  .map((k) => (
+                    <option key={k} value={k}>{k}</option>
+                  ))}
               </select>
             </div>
+
             <CricketField2D
-              positions={fieldPositions}
+              positions={
+                activeFieldPhase === 'powerplay'
+                  ? powerplayField
+                  : activeFieldPhase === 'middle'
+                    ? middleOversField
+                    : deathOversField
+              }
               editable
-              onChange={setFieldPositions}
-              currentOver={0}
+              onChange={(next) => {
+                if (activeFieldPhase === 'powerplay') setPowerplayField(next);
+                else if (activeFieldPhase === 'middle') setMiddleOversField(next);
+                else setDeathOversField(next);
+              }}
+              currentOver={activeFieldPhase === 'powerplay' ? 0 : activeFieldPhase === 'middle' ? 6 : 15}
             />
           </div>
+        </div>
+
+        {/* 6. Preparation Summary */}
+        <div className="bg-[#111622] border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1 text-xs">
+            <div className="font-bold text-emerald-400 flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4" /> Preparation Summary
+            </div>
+            <div className="text-slate-300">
+              Pitch: <strong className="text-white">{pitchType}</strong> • Batting: <strong className="text-white">{batPP} / {batMid} / {batDeath}</strong> • Bowling: <strong className="text-white">{bowlPP} / {bowlMid} / {bowlDeath}</strong>
+            </div>
+            <div className="text-slate-400">
+              Fields: PP ({countOut(powerplayField)}/2 out) • Mid ({countOut(middleOversField)}/5 out) • Death ({countOut(deathOversField)}/5 out)
+            </div>
+          </div>
+          <button
+            onClick={handleConfirmAndProceedToToss}
+            disabled={saving || xiErrors.length > 0}
+            className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-extrabold text-sm flex items-center gap-2"
+          >
+            <Play className="w-4 h-4" />
+            {saving ? 'Saving...' : 'Confirm Preparation & Proceed to Toss'}
+          </button>
         </div>
       </div>
     </Layout>

@@ -35,8 +35,10 @@ import { DEFAULT_COMPETITION_RULES } from '../../shared/types.js';
 import { getSquadPlayersForFranchise } from './leagueService.js';
 import { selectAIPlayingXI } from '../engine/aiManager.js';
 import { buildDefaultTactics } from '../engine/tactics.js';
+import { getMatchPhase, validateFieldPlacement } from '../engine/fielding.js';
 import {
   createInitialMatchState,
+  createInningsState,
   simulateFullMatch,
   simulateInnings,
   simulateNextBall,
@@ -141,10 +143,162 @@ async function buildTeamSetup(
     viceCaptainId: viceCaptainId || xiPlayers[1].id,
     wicketkeeperId: wicketkeeperId || xiPlayers[0].id,
     tactics,
+    isAI: Boolean(part?.isAI),
   };
 }
 
-export async function startOrGetMatch(fixtureId: string): Promise<{
+export async function getTossStatus(fixtureId: string) {
+  const db = await getDb();
+  const fxRows = await db.select().from(fixtures).where(eq(fixtures.id, fixtureId));
+  const fx = fxRows[0];
+  if (!fx) throw new Error('Fixture not found');
+
+  const condRows = await db.select().from(matchConditions).where(eq(matchConditions.fixtureId, fixtureId));
+  const xis = await db.select().from(playingXis).where(eq(playingXis.fixtureId, fixtureId));
+  const mRows = await db.select().from(matches).where(eq(matches.fixtureId, fixtureId));
+  const parts = await db.select().from(leagueParticipants).where(eq(leagueParticipants.leagueId, fx.leagueId));
+  const snap = mRows[0]?.stateSnapshot as unknown as LiveMatchState | undefined;
+
+  return {
+    fixture: fx,
+    conditions: condRows[0] || null,
+    preparationCompleted: xis.some((x) => x.confirmed),
+    matchStatus: mRows[0]?.status || null,
+    tossState: snap?.tossState || null,
+    participants: parts.map((p) => ({ franchiseId: p.franchiseId, isAI: p.isAI, userId: p.userId })),
+  };
+}
+
+export async function resolveToss(params: {
+  fixtureId: string;
+  franchiseId: string | null;
+  call?: 'Heads' | 'Tails';
+}) {
+  const db = await getDb();
+  const existingMatches = await db.select().from(matches).where(eq(matches.fixtureId, params.fixtureId));
+  if (existingMatches[0]) {
+    const snap = existingMatches[0].stateSnapshot as unknown as LiveMatchState;
+    if (snap.tossState) {
+      return { match: snap, tossState: snap.tossState, idempotent: true };
+    }
+  }
+
+  const fxRows = await db.select().from(fixtures).where(eq(fixtures.id, params.fixtureId));
+  const fx = fxRows[0];
+  if (!fx || !fx.homeFranchiseId || !fx.awayFranchiseId) {
+    throw new Error('Fixture not found or teams not determined');
+  }
+
+  const parts = await db.select().from(leagueParticipants).where(eq(leagueParticipants.leagueId, fx.leagueId));
+  const callerFranchiseId = params.franchiseId || fx.awayFranchiseId;
+  const call: 'Heads' | 'Tails' = params.call || 'Heads';
+  const matchId = existingMatches[0]?.id || `mt_${crypto.randomUUID()}`;
+  const seed = existingMatches[0]?.seed || `${fx.leagueId}:${fx.id}:${crypto.randomBytes(4).toString('hex')}`;
+  const rng = new SeededRNG(`${seed}:coin`);
+  const coinResult: 'Heads' | 'Tails' = rng.next() < 0.5 ? 'Heads' : 'Tails';
+  const callerWon = call === coinResult;
+  const otherFranchiseId =
+    callerFranchiseId === fx.homeFranchiseId ? fx.awayFranchiseId : fx.homeFranchiseId;
+  const winnerFranchiseId = callerWon ? callerFranchiseId : otherFranchiseId;
+
+  const winnerPart = parts.find((p) => p.franchiseId === winnerFranchiseId);
+  const winnerIsAI = !winnerPart || winnerPart.isAI;
+
+  const condRows = await db.select().from(matchConditions).where(eq(matchConditions.fixtureId, fx.id));
+  const cond = condRows[0];
+  const chaseBias = (cond?.dewFactor ?? 0.25) > 0.35 || cond?.pitchType === 'batting-friendly' ? 0.68 : 0.52;
+  const aiDecision: 'bat' | 'bowl' = rng.next() < chaseBias ? 'bowl' : 'bat';
+
+  const tossState = {
+    callerFranchiseId,
+    call,
+    coinResult,
+    winnerFranchiseId,
+    decision: winnerIsAI ? aiDecision : null,
+    confirmed: winnerIsAI,
+  };
+
+  const { state } = await startOrGetMatch(params.fixtureId, {
+    matchId,
+    seed,
+    tossOverride: {
+      winnerFranchiseId,
+      decision: aiDecision,
+      tossState,
+    },
+    initialStatus: winnerIsAI ? 'in_progress' : 'scheduled',
+  });
+
+  return { match: state, tossState: state.tossState!, idempotent: false };
+}
+
+export async function confirmTossDecision(params: {
+  fixtureId: string;
+  franchiseId: string | null;
+  decision: 'bat' | 'bowl';
+}) {
+  const db = await getDb();
+  const mRows = await db.select().from(matches).where(eq(matches.fixtureId, params.fixtureId));
+  const m = mRows[0];
+  if (!m) throw new Error('Toss has not been resolved yet');
+  const snap = m.stateSnapshot as unknown as LiveMatchState;
+  if (!snap.tossState) throw new Error('Toss state missing');
+  if (snap.tossState.confirmed && snap.tossState.decision) {
+    return { match: snap, tossState: snap.tossState, idempotent: true };
+  }
+  if (params.franchiseId && snap.tossState.winnerFranchiseId !== params.franchiseId) {
+    throw new Error('Only the toss-winning captain can choose to bat or bowl');
+  }
+
+  const { ctx } = await startOrGetMatch(params.fixtureId);
+  const batFirstIsHome =
+    (snap.tossState.winnerFranchiseId === snap.homeFranchiseId && params.decision === 'bat') ||
+    (snap.tossState.winnerFranchiseId === snap.awayFranchiseId && params.decision === 'bowl');
+
+  const firstBat = batFirstIsHome ? ctx.homeSetup : ctx.awaySetup;
+  const firstBowl = batFirstIsHome ? ctx.awaySetup : ctx.homeSetup;
+
+  snap.tossWinnerId = snap.tossState.winnerFranchiseId;
+  snap.tossDecision = params.decision;
+  snap.tossState = {
+    ...snap.tossState,
+    decision: params.decision,
+    confirmed: true,
+  };
+  snap.status = 'in_progress';
+  snap.innings1 = createInningsState(1, firstBat, firstBowl, null);
+
+  await db
+    .update(matches)
+    .set({
+      status: 'in_progress',
+      tossWinnerId: snap.tossWinnerId,
+      tossDecision: snap.tossDecision,
+      stateSnapshot: snap as unknown as Record<string, unknown>,
+    })
+    .where(eq(matches.id, m.id));
+
+  await db
+    .update(fixtures)
+    .set({ status: 'IN_PROGRESS', matchId: m.id })
+    .where(eq(fixtures.id, params.fixtureId));
+
+  return { match: snap, tossState: snap.tossState, idempotent: false };
+}
+
+export async function startOrGetMatch(
+  fixtureId: string,
+  initOptions?: {
+    matchId?: string;
+    seed?: string;
+    tossOverride?: {
+      winnerFranchiseId: string;
+      decision: 'bat' | 'bowl';
+      tossState?: NonNullable<LiveMatchState['tossState']>;
+    };
+    initialStatus?: 'scheduled' | 'in_progress';
+  }
+): Promise<{
   state: LiveMatchState;
   ctx: MatchEngineContext;
 }> {
@@ -208,14 +362,28 @@ export async function startOrGetMatch(fixtureId: string): Promise<{
 
   const existingMatches = await db.select().from(matches).where(eq(matches.fixtureId, fixtureId));
   if (existingMatches[0]) {
+    const restored = existingMatches[0].stateSnapshot as unknown as LiveMatchState;
+    const inn = restored.currentInnings === 1 ? restored.innings1 : restored.innings2;
+    if (inn && restored.status !== 'completed') {
+      const over = Math.floor(inn.legalBalls / 6);
+      const isHomeBowling = inn.bowlingFranchiseId === restored.homeFranchiseId;
+      const bowlTactics = isHomeBowling ? restored.homeTactics : restored.awayTactics;
+      if (bowlTactics?.fieldPositions) {
+        bowlTactics.fieldPositions = validateFieldPlacement(bowlTactics.fieldPositions, over, {
+          powerplayOvers: rules.powerplayOvers,
+          oversPerInnings: rules.oversPerInnings,
+          autoCorrect: true,
+        }).positions;
+      }
+    }
     return {
-      state: existingMatches[0].stateSnapshot as unknown as LiveMatchState,
+      state: restored,
       ctx,
     };
   }
 
-  const matchId = `mt_${crypto.randomUUID()}`;
-  const seed = `${fx.leagueId}:${fx.id}:${crypto.randomBytes(4).toString('hex')}`;
+  const matchId = initOptions?.matchId || `mt_${crypto.randomUUID()}`;
+  const seed = initOptions?.seed || `${fx.leagueId}:${fx.id}:${crypto.randomBytes(4).toString('hex')}`;
   const state = createInitialMatchState({
     matchId,
     leagueId: fx.leagueId,
@@ -224,21 +392,28 @@ export async function startOrGetMatch(fixtureId: string): Promise<{
     conditions,
     homeSetup,
     awaySetup,
+    tossOverride: initOptions?.tossOverride,
   });
+  const dbStatus = initOptions?.initialStatus || 'in_progress';
+  state.status = dbStatus === 'scheduled' ? 'scheduled' : 'in_progress';
 
   await db.insert(matches).values({
     id: matchId,
     leagueId: fx.leagueId,
     fixtureId,
     seed,
-    status: 'in_progress',
+    status: dbStatus,
     tossWinnerId: state.tossWinnerId,
     tossDecision: state.tossDecision,
     currentInnings: 1,
     stateSnapshot: state as unknown as Record<string, unknown>,
   });
 
-  await db.update(fixtures).set({ status: 'IN_PROGRESS', matchId }).where(eq(fixtures.id, fixtureId));
+  if (dbStatus === 'in_progress') {
+    await db.update(fixtures).set({ status: 'IN_PROGRESS', matchId }).where(eq(fixtures.id, fixtureId));
+  } else {
+    await db.update(fixtures).set({ matchId }).where(eq(fixtures.id, fixtureId));
+  }
 
   return { state, ctx };
 }
@@ -256,6 +431,52 @@ export async function updateLiveTactics(params: {
   const state = m.stateSnapshot as unknown as LiveMatchState;
   if (state.status === 'completed') throw new Error('Match already completed');
 
+  const inn = state.currentInnings === 1 ? state.innings1 : state.innings2!;
+  const currentOver = Math.floor(inn.legalBalls / 6);
+  const lsRows = await db.select().from(leagues).where(eq(leagues.id, state.leagueId));
+  const rules = (lsRows[0]?.rules as CompetitionRules) || DEFAULT_COMPETITION_RULES;
+  const phase = getMatchPhase(currentOver, rules.powerplayOvers, rules.oversPerInnings);
+
+  // Validate any incoming field configurations before applying
+  if (params.tactics.fieldPositions) {
+    const check = validateFieldPlacement(params.tactics.fieldPositions, currentOver, {
+      powerplayOvers: rules.powerplayOvers,
+      oversPerInnings: rules.oversPerInnings,
+      autoCorrect: false,
+    });
+    if (!check.valid) {
+      throw new Error(check.reason || 'Illegal field placement.');
+    }
+    params.tactics.fieldPositions = check.positions;
+    if (phase === 'powerplay') params.tactics.powerplayField = check.positions;
+    else if (phase === 'middle') params.tactics.middleOversField = check.positions;
+    else params.tactics.deathOversField = check.positions;
+  }
+  if (params.tactics.powerplayField) {
+    const ppCheck = validateFieldPlacement(params.tactics.powerplayField, 0, {
+      powerplayOvers: rules.powerplayOvers,
+      oversPerInnings: rules.oversPerInnings,
+      autoCorrect: false,
+    });
+    if (!ppCheck.valid) throw new Error(ppCheck.reason || 'Illegal Powerplay field placement.');
+  }
+  if (params.tactics.middleOversField) {
+    const midCheck = validateFieldPlacement(params.tactics.middleOversField, 6, {
+      powerplayOvers: rules.powerplayOvers,
+      oversPerInnings: rules.oversPerInnings,
+      autoCorrect: false,
+    });
+    if (!midCheck.valid) throw new Error(midCheck.reason || 'Illegal Middle Overs field placement.');
+  }
+  if (params.tactics.deathOversField) {
+    const deathCheck = validateFieldPlacement(params.tactics.deathOversField, 15, {
+      powerplayOvers: rules.powerplayOvers,
+      oversPerInnings: rules.oversPerInnings,
+      autoCorrect: false,
+    });
+    if (!deathCheck.valid) throw new Error(deathCheck.reason || 'Illegal Death Overs field placement.');
+  }
+
   if (params.franchiseId === state.homeFranchiseId) {
     state.homeTactics = { ...state.homeTactics, ...params.tactics };
   } else if (params.franchiseId === state.awayFranchiseId) {
@@ -265,13 +486,23 @@ export async function updateLiveTactics(params: {
   }
 
   if (params.newBowlerId) {
-    const inn = state.currentInnings === 1 ? state.innings1 : state.innings2!;
-    if (inn.bowlingFranchiseId === params.franchiseId && inn.lastBowlerId !== params.newBowlerId) {
-      const card = inn.bowlingCard.find((b) => b.playerId === params.newBowlerId);
-      if (card && Math.floor(card.ballsBowled / 6) < 4) {
-        inn.currentBowlerId = params.newBowlerId;
-      }
+    if (inn.bowlingFranchiseId !== params.franchiseId) {
+      throw new Error('Only the bowling team can change the bowler.');
     }
+    if (inn.legalBalls % 6 !== 0) {
+      throw new Error('Cannot change bowler in the middle of an over.');
+    }
+    if (inn.lastBowlerId === params.newBowlerId) {
+      throw new Error('The same bowler cannot bowl consecutive overs.');
+    }
+    const card = inn.bowlingCard.find((b) => b.playerId === params.newBowlerId);
+    if (!card) {
+      throw new Error('Selected bowler is not an eligible bowling option in the Playing XI.');
+    }
+    if (Math.floor(card.ballsBowled / 6) >= rules.maxOversPerBowler) {
+      throw new Error(`Bowler has already completed the maximum ${rules.maxOversPerBowler} overs.`);
+    }
+    inn.currentBowlerId = params.newBowlerId;
   }
 
   await db

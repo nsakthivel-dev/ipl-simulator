@@ -1,9 +1,9 @@
+import { count, eq, like, or, and, notInArray } from 'drizzle-orm';
 import { getDb } from './index.js';
 import { initializeDatabase } from './init.js';
-import { franchises, franchiseBranding, players, playerAttributes, users } from './schema.js';
+import { franchises, franchiseBranding, players, playerAttributes, squadPlayers, users } from './schema.js';
 import { FRANCHISES } from '../../shared/franchises.js';
 import { SEED_ROSTER } from '../data/rosterData.js';
-import { count, eq } from 'drizzle-orm';
 import bcrypt from 'bcryptjs';
 
 export async function ensureSeeded(): Promise<void> {
@@ -48,13 +48,31 @@ export async function ensureSeeded(): Promise<void> {
     }
   }
 
-  const existingPlayers = await db.select({ value: count() }).from(players);
-  if (Number(existingPlayers[0]?.value ?? 0) === 0) {
-    for (const p of SEED_ROSTER) {
-      await db
-        .insert(players)
-        .values({
-          id: p.id,
+  // Ensure all real retained players from SEED_ROSTER are present and up to date
+  for (const p of SEED_ROSTER) {
+    await db
+      .insert(players)
+      .values({
+        id: p.id,
+        externalPlayerId: p.externalPlayerId,
+        name: p.name,
+        nationality: p.nationality,
+        isOverseas: p.isOverseas,
+        age: p.age,
+        role: p.role,
+        battingHand: p.battingHand,
+        bowlingStyle: p.bowlingStyle,
+        defaultFranchiseId: p.defaultFranchiseId,
+        portraitUrl: p.portraitUrl,
+        battingRating: p.battingRating,
+        bowlingRating: p.bowlingRating,
+        fieldingRating: p.fieldingRating,
+        overallRating: p.overallRating,
+        basePrice: p.basePrice,
+      })
+      .onConflictDoUpdate({
+        target: players.id,
+        set: {
           externalPlayerId: p.externalPlayerId,
           name: p.name,
           nationality: p.nationality,
@@ -70,17 +88,33 @@ export async function ensureSeeded(): Promise<void> {
           fieldingRating: p.fieldingRating,
           overallRating: p.overallRating,
           basePrice: p.basePrice,
-        })
-        .onConflictDoNothing();
+        },
+      });
 
-      await db
-        .insert(playerAttributes)
-        .values({
-          playerId: p.id,
+    await db
+      .insert(playerAttributes)
+      .values({
+        playerId: p.id,
+        ...p.attributes,
+      })
+      .onConflictDoUpdate({
+        target: playerAttributes.playerId,
+        set: {
           ...p.attributes,
-        })
-        .onConflictDoNothing();
-    }
+        },
+      });
+  }
+
+  // Remove any unreferenced legacy procedural fake players (plr-* or plr_*)
+  const referencedRows = await db.select({ playerId: squadPlayers.playerId }).from(squadPlayers);
+  const referencedIds = Array.from(new Set(referencedRows.map((r) => r.playerId)));
+  const fakeFilter = or(like(players.id, 'plr-%'), like(players.id, 'plr_%'));
+  if (referencedIds.length > 0) {
+    await db
+      .delete(players)
+      .where(and(fakeFilter, notInArray(players.id, referencedIds)));
+  } else {
+    await db.delete(players).where(fakeFilter);
   }
 
   // Seed a ready-to-use demo manager account if it doesn't exist

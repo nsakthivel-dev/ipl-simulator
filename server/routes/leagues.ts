@@ -16,6 +16,7 @@ import {
   seasonHistory,
   playingXis,
   matchTactics,
+  matches,
   squads,
   squadPlayers,
   auctionGameIntegrations,
@@ -337,6 +338,8 @@ leaguesRouter.get('/:leagueId/fixtures/:fixtureId/prep', requireAuth, async (req
     .where(eq(matchConditions.fixtureId, fx.id));
   const xis = await db.select().from(playingXis).where(eq(playingXis.fixtureId, fx.id));
   const tacs = await db.select().from(matchTactics).where(eq(matchTactics.fixtureId, fx.id));
+  const mRows = await db.select().from(matches).where(eq(matches.fixtureId, fx.id));
+  const existingSnap = mRows[0]?.stateSnapshot as any;
 
   const homeSquad = fx.homeFranchiseId
     ? await getSquadPlayersForFranchise(fx.leagueId, fx.homeFranchiseId)
@@ -352,7 +355,47 @@ leaguesRouter.get('/:leagueId/fixtures/:fixtureId/prep', requireAuth, async (req
     tactics: tacs,
     homeSquad,
     awaySquad,
+    tossState: existingSnap?.tossState || null,
+    matchStatus: mRows[0]?.status || null,
   });
+});
+
+leaguesRouter.post('/:leagueId/fixtures/:fixtureId/prep/pitch', requireAuth, async (req, res) => {
+  const schema = z.object({
+    pitchType: z.enum(['batting-friendly', 'balanced', 'spin-friendly', 'pace-friendly']),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid pitch profile' });
+    return;
+  }
+  const db = await getDb();
+  const fxRows = await db.select().from(fixtures).where(eq(fixtures.id, String(req.params.fixtureId)));
+  const fx = fxRows[0];
+  if (!fx) {
+    res.status(404).json({ error: 'Fixture not found' });
+    return;
+  }
+  const condRows = await db.select().from(matchConditions).where(eq(matchConditions.fixtureId, fx.id));
+  if (condRows[0]) {
+    await db
+      .update(matchConditions)
+      .set({ pitchType: parsed.data.pitchType })
+      .where(eq(matchConditions.fixtureId, fx.id));
+  } else {
+    await db.insert(matchConditions).values({
+      fixtureId: fx.id,
+      venue: fx.venue,
+      pitchType: parsed.data.pitchType,
+      weather: 'Clear',
+      dewFactor: 0.25,
+      boundaryStraight: 72,
+      boundarySquare: 68,
+      pitchWear: 0.15,
+    });
+  }
+  const updated = await db.select().from(matchConditions).where(eq(matchConditions.fixtureId, fx.id));
+  res.json({ conditions: updated[0] });
 });
 
 leaguesRouter.post('/:leagueId/simulate-to-next', requireAuth, async (req, res) => {

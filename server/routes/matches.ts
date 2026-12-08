@@ -4,7 +4,14 @@ import { eq, asc, and } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
 import { matches, deliveries, leagueParticipants, fixtures, leagues, playingXis } from '../db/schema.js';
 import { requireAuth } from '../middleware/auth.js';
-import { startOrGetMatch, stepMatch, updateLiveTactics } from '../services/matchService.js';
+import {
+  confirmTossDecision,
+  getTossStatus,
+  resolveToss,
+  startOrGetMatch,
+  stepMatch,
+  updateLiveTactics,
+} from '../services/matchService.js';
 import { getTacticalRecommendation } from '../engine/tactics.js';
 import type { LiveMatchState } from '../../shared/types.js';
 
@@ -46,6 +53,43 @@ async function verifyCanControlMatch(fixtureId: string, userId: string): Promise
 
   return { franchiseId: myPart.franchiseId };
 }
+
+matchesRouter.get('/:fixtureId/toss', requireAuth, async (req, res) => {
+  try {
+    const status = await getTossStatus(String(req.params.fixtureId));
+    res.json(status);
+  } catch (err: any) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+matchesRouter.post('/:fixtureId/toss', requireAuth, async (req, res) => {
+  try {
+    const fixtureId = String(req.params.fixtureId);
+    const { franchiseId } = await verifyCanControlMatch(fixtureId, req.user!.id);
+    const call = req.body?.call === 'Tails' ? 'Tails' : 'Heads';
+    const result = await resolveToss({ fixtureId, franchiseId, call });
+    const io = req.app.get('io');
+    if (io) io.to(`match:${fixtureId}`).emit('match:state', { state: result.match, newDeliveries: [] });
+    res.json(result);
+  } catch (err: any) {
+    res.status(err.status || 400).json({ error: err.message });
+  }
+});
+
+matchesRouter.post('/:fixtureId/toss/decision', requireAuth, async (req, res) => {
+  try {
+    const fixtureId = String(req.params.fixtureId);
+    const { franchiseId } = await verifyCanControlMatch(fixtureId, req.user!.id);
+    const decision = req.body?.decision === 'bowl' ? 'bowl' : 'bat';
+    const result = await confirmTossDecision({ fixtureId, franchiseId, decision });
+    const io = req.app.get('io');
+    if (io) io.to(`match:${fixtureId}`).emit('match:state', { state: result.match, newDeliveries: [] });
+    res.json(result);
+  } catch (err: any) {
+    res.status(err.status || 400).json({ error: err.message });
+  }
+});
 
 matchesRouter.get('/:fixtureId', requireAuth, async (req, res) => {
   try {

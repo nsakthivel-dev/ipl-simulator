@@ -208,18 +208,21 @@ export function DashboardPage() {
                   </div>
                 </div>
                 <div className="flex gap-2">
-                  <Link
-                    to={`/league/${league.id}/match/${upcomingMatch.id}/prep`}
-                    className="flex-1 text-center py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
-                  >
-                    Match Prep
-                  </Link>
-                  <Link
-                    to={`/league/${league.id}/match/${upcomingMatch.id}`}
-                    className="flex-1 text-center py-2 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 font-bold text-xs border border-sky-500/30"
-                  >
-                    Enter Match Centre
-                  </Link>
+                  {upcomingMatch.status === 'SCHEDULED' ? (
+                    <Link
+                      to={`/league/${league.id}/match/${upcomingMatch.id}/prep`}
+                      className="flex-1 text-center py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
+                    >
+                      Start Match Prep
+                    </Link>
+                  ) : (
+                    <Link
+                      to={`/league/${league.id}/match/${upcomingMatch.id}`}
+                      className="flex-1 text-center py-2 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 font-bold text-xs border border-sky-500/30"
+                    >
+                      Resume Match
+                    </Link>
+                  )}
                 </div>
               </div>
             ) : (

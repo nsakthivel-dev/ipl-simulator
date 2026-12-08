@@ -10,6 +10,7 @@ import { AuctionJoinPage } from './pages/AuctionJoinPage';
 import { FranchiseSelectPage, MyFranchisePage } from './pages/FranchisePages';
 import { SquadPage, PlayerProfilePage, PlayingXIPage } from './pages/SquadPages';
 import { MatchPrepPage } from './pages/MatchPrepPage';
+import { MatchTossPage } from './pages/MatchTossPage';
 import { MatchCentrePage, LiveScorecardPage, CommentaryPage } from './pages/MatchCentrePage';
 import {
   FixturesPage,
@@ -59,6 +60,7 @@ export function App() {
           <Route path="/league/:leagueId/xi" element={<RequireAuth><PlayingXIPage /></RequireAuth>} />
 
           <Route path="/league/:leagueId/match/:fixtureId/prep" element={<RequireAuth><MatchPrepPage /></RequireAuth>} />
+          <Route path="/league/:leagueId/match/:fixtureId/toss" element={<RequireAuth><MatchTossPage /></RequireAuth>} />
           <Route path="/league/:leagueId/match/:fixtureId" element={<RequireAuth><MatchCentrePage /></RequireAuth>} />
           <Route path="/league/:leagueId/match/:fixtureId/scorecard" element={<RequireAuth><LiveScorecardPage /></RequireAuth>} />
           <Route path="/league/:leagueId/match/:fixtureId/commentary" element={<RequireAuth><CommentaryPage /></RequireAuth>} />

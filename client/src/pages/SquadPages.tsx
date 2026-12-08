@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowUp, ArrowDown, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { ArrowUp, ArrowDown, CheckCircle2, AlertTriangle, Sparkles, Zap, Shield } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { PlayerAvatar } from '../components/AssetImages';
 import { apiFetch } from '../lib/api';
+import { getPlayerIntelligence, getTraitDescription } from '@shared/playerIntelligence';
 
 export function SquadPage() {
   const { leagueId } = useParams();
@@ -132,6 +133,8 @@ export function PlayerProfilePage() {
   }
 
   const a = player.attributes;
+  const intel = getPlayerIntelligence(player.id);
+  const displayOvr = intel?.ovr ?? player.overallRating;
   const groups = [
     {
       title: 'Batting Attributes',
@@ -189,20 +192,100 @@ export function PlayerProfilePage() {
             </div>
           </div>
           <div className="flex gap-3 text-center">
-            <div className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-800">
-              <div className="text-xl font-black text-amber-400">{player.overallRating}</div>
-              <div className="text-[10px] text-slate-400">OVR</div>
+            <div className="px-3.5 py-2 rounded-xl bg-gradient-to-b from-amber-500/20 to-slate-900 border border-amber-500/40">
+              <div className="text-2xl font-black text-amber-400">{displayOvr}</div>
+              <div className="text-[10px] font-bold tracking-wider text-amber-200/80">OVR</div>
             </div>
-            <div className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-800">
+            <div className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800">
               <div className="text-xl font-black text-sky-400">{player.battingRating}</div>
               <div className="text-[10px] text-slate-400">BAT</div>
             </div>
-            <div className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-800">
+            <div className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800">
               <div className="text-xl font-black text-emerald-400">{player.bowlingRating}</div>
               <div className="text-[10px] text-slate-400">BWL</div>
             </div>
           </div>
         </div>
+
+        {/* PLAYER INTELLIGENCE SECTION */}
+        {intel && (
+          <div className="bg-[#0E1422]/90 border border-slate-800/90 rounded-2xl p-5 space-y-4 shadow-lg">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-amber-400" />
+                <h2 className="text-xs font-extrabold uppercase tracking-widest text-amber-300">
+                  Player Intelligence
+                </h2>
+              </div>
+              <div className="flex items-center gap-2 text-[11px]">
+                <span className="px-2 py-0.5 rounded-full bg-slate-900 border border-slate-700 text-slate-300">
+                  Rating Confidence: <strong className="text-white">{intel.ratingConfidence}</strong>
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-slate-900 border border-slate-700 text-slate-300">
+                  Trait Confidence: <strong className="text-white">{intel.traitConfidence}</strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="grid md:grid-cols-2 gap-3.5">
+              {/* Primary Trait */}
+              <div className="rounded-xl p-4 bg-gradient-to-br from-amber-500/15 via-slate-900/90 to-sky-500/10 border border-amber-500/40 transition motion-reduce:transition-none">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-widest text-amber-400">
+                    Primary Trait
+                  </span>
+                  <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+                </div>
+                <div className="text-base font-extrabold tracking-tight text-white uppercase">
+                  {intel.primaryTrait}
+                </div>
+                <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">
+                  {getTraitDescription(intel.primaryTrait, 'primary')}
+                </p>
+              </div>
+
+              {/* Secondary Trait */}
+              <div className="rounded-xl p-4 bg-gradient-to-br from-sky-500/12 via-slate-900/90 to-slate-900 border border-sky-500/35 transition motion-reduce:transition-none">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-widest text-sky-400">
+                    Secondary Trait
+                  </span>
+                  <Zap className="w-4 h-4 text-sky-400 shrink-0" />
+                </div>
+                <div className="text-base font-extrabold tracking-tight text-white uppercase">
+                  {intel.secondaryTrait}
+                </div>
+                <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">
+                  {getTraitDescription(intel.secondaryTrait, 'secondary')}
+                </p>
+              </div>
+            </div>
+
+            {/* Weakness */}
+            <div className="rounded-xl p-4 bg-slate-900/80 border border-amber-700/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-1.5">
+                  <Shield className="w-3.5 h-3.5 text-amber-400/90" />
+                  <span className="text-[10px] font-bold uppercase tracking-widest text-amber-300/90">
+                    Weakness
+                  </span>
+                </div>
+                <div className="text-sm font-bold text-slate-100 uppercase">
+                  {intel.weakness}
+                </div>
+                <p className="text-xs text-slate-400">
+                  {getTraitDescription(intel.weakness, 'weakness')}
+                </p>
+              </div>
+              <div className="text-[11px] text-slate-400 sm:max-w-xs border-t sm:border-t-0 sm:border-l border-slate-800 pt-2 sm:pt-0 sm:pl-3">
+                <span className="text-slate-500 uppercase font-semibold block text-[10px] mb-0.5">
+                  Verified Evidence
+                </span>
+                {intel.traitEvidence}
+              </div>
+            </div>
+          </div>
+        )}
 
         {stat && (
           <div className="bg-[#111622] border border-slate-800 rounded-xl p-4 grid grid-cols-3 sm:grid-cols-6 gap-3 text-center">

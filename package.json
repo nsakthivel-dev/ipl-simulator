@@ -9,6 +9,7 @@
     "start": "node dist/server/index.js",
     "db:push": "drizzle-kit push",
     "db:seed": "tsx server/db/seed.ts",
+    "data:import-retained": "tsx scripts/importRetainedSquads.ts",
     "assets:generate": "tsx scripts/generateAssets.ts",
     "test": "vitest run",
     "test:watch": "vitest",

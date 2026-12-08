@@ -185,6 +185,30 @@ export interface MatchTacticsPlan {
   deathBowlers: string[];
   fieldPreset: FieldPreset;
   fieldPositions: FielderPosition[];
+  powerplayField?: FielderPosition[];
+  middleOversField?: FielderPosition[];
+  deathOversField?: FielderPosition[];
+  fieldPresetsByPhase?: {
+    powerplay: FieldPreset;
+    middle: FieldPreset;
+    death: FieldPreset;
+  };
+  bowlingPreferences?: {
+    paceOrSpinBias: 'balanced' | 'pace' | 'spin';
+    yorkerUsage: 'low' | 'balanced' | 'high';
+    slowerBallUsage: 'low' | 'balanced' | 'high';
+    bouncerUsage: 'low' | 'balanced' | 'high';
+  };
+  preparationCompleted?: boolean;
+}
+
+export interface TossState {
+  callerFranchiseId: string;
+  call: 'Heads' | 'Tails';
+  coinResult: 'Heads' | 'Tails';
+  winnerFranchiseId: string;
+  decision: 'bat' | 'bowl' | null;
+  confirmed: boolean;
 }
 
 export type DismissalType =
@@ -311,6 +335,7 @@ export interface LiveMatchState {
   awayFranchiseId: string;
   tossWinnerId: string;
   tossDecision: 'bat' | 'bowl';
+  tossState?: TossState;
   conditions: MatchConditions;
   currentInnings: 1 | 2;
   innings1: InningsState;

@@ -1,0 +1,30 @@
+IPLGAME RETAINED SQUADS IMPORT - SOURCE VS IMPORTED COMPARISON REPORT
+========================================================================
+Generated At: 2026-12-08T09:09:50.266Z
+Authoritative Source: Auction/data/retained-players.json
+Output Dataset: IPLGame/server/data/retained-squads.json
+
+Source Retained Players: 184
+Imported Retained Players: 184
+Count Match: PASS
+Verified Local Portraits: 163 (newly copied: 0)
+Neutral Fallback Portraits: 21
+
+FRANCHISE BREAKDOWN:
+  CHE (Chennai Thunder   ): 19 players | Overseas: 6 | WK: 2 | Bowl/AR: 11
+  MUM (Mumbai Phoenix    ): 16 players | Overseas: 6 | WK: 2 | Bowl/AR: 9
+  BLR (Bengaluru Vipers  ): 20 players | Overseas: 7 | WK: 2 | Bowl/AR: 12
+  KOL (Kolkata Eclipse   ): 17 players | Overseas: 5 | WK: 1 | Bowl/AR: 9
+  HYD (Hyderabad Falcons ): 18 players | Overseas: 5 | WK: 3 | Bowl/AR: 11
+  RAJ (Rajasthan Dunes   ): 19 players | Overseas: 5 | WK: 3 | Bowl/AR: 12
+  DEL (Delhi Dynamos     ): 16 players | Overseas: 4 | WK: 1 | Bowl/AR: 8
+  PUN (Punjab Panthers   ): 19 players | Overseas: 6 | WK: 1 | Bowl/AR: 10
+  GUJ (Gujarat Guardians ): 22 players | Overseas: 6 | WK: 4 | Bowl/AR: 14
+  LKO (Lucknow Leopards  ): 18 players | Overseas: 5 | WK: 2 | Bowl/AR: 11
+
+VALIDATION CHECKLIST:
+  [PASS] All 10 franchises present: true
+  [PASS] Exact player count match (184 == 184): true
+  [PASS] Unique player IDs across all squads: true
+  [PASS] Every squad has >= 11 players, >= 1 WK, >= 5 bowling options: true
+  [PASS] Zero runtime dependency on Auction project: true

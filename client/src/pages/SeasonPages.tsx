@@ -305,18 +305,21 @@ export function FixturesPage() {
                   </div>
                 ) : (
                   <div className="flex gap-2">
-                    <Link
-                      to={`/league/${leagueId}/match/${fx.id}/prep`}
-                      className="flex-1 text-center py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white"
-                    >
-                      Prep
-                    </Link>
-                    <Link
-                      to={`/league/${leagueId}/match/${fx.id}`}
-                      className="flex-1 text-center py-1.5 rounded bg-sky-500/20 hover:bg-sky-500/30 text-xs font-semibold text-sky-300"
-                    >
-                      Play Match
-                    </Link>
+                    {fx.status === 'SCHEDULED' ? (
+                      <Link
+                        to={`/league/${leagueId}/match/${fx.id}/prep`}
+                        className="flex-1 text-center py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-xs font-bold text-slate-950"
+                      >
+                        Start Match Prep
+                      </Link>
+                    ) : (
+                      <Link
+                        to={`/league/${leagueId}/match/${fx.id}`}
+                        className="flex-1 text-center py-1.5 rounded bg-sky-500/20 hover:bg-sky-500/30 text-xs font-semibold text-sky-300"
+                      >
+                        Resume Match
+                      </Link>
+                    )}
                   </div>
                 )}
               </div>

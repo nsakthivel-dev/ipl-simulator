@@ -15,13 +15,29 @@ import type {
   MatchTacticsPlan,
   PlayerSummary,
   TeamBattingApproach,
+  TossState,
 } from '../../shared/types.js';
 import { DEFAULT_COMPETITION_RULES } from '../../shared/types.js';
 import { FRANCHISE_BY_ID } from '../../shared/franchises.js';
 import { SeededRNG } from './rng.js';
 import { evaluateConditionMultipliers } from './conditions.js';
-import { computeFieldImpact, FIELD_PRESETS } from './fielding.js';
+import {
+  computeFieldImpact,
+  FIELD_PRESETS,
+  getMatchPhase,
+  selectIntelligentAIField,
+  validateFieldPlacement,
+} from './fielding.js';
 import { isPaceBowler, isSpinBowler, validateDeliveryStrategyForBowler } from './tactics.js';
+import {
+  executeBowlerDelivery,
+  selectBowlerDelivery,
+} from './bowling/deliveryRegistry.js';
+import {
+  executeBatterShot,
+  selectBatterShot,
+} from './batting/shotRegistry.js';
+import { resolveBatterBowlerMatchup } from './matchup/matchupResolver.js';
 
 export interface TeamMatchSetup {
   franchiseId: string;
@@ -31,6 +47,7 @@ export interface TeamMatchSetup {
   viceCaptainId: string;
   wicketkeeperId: string;
   tactics: MatchTacticsPlan;
+  isAI?: boolean;
 }
 
 export interface MatchEngineContext {
@@ -44,7 +61,7 @@ export function formatOvers(legalBalls: number): string {
   return `${Math.floor(legalBalls / 6)}.${legalBalls % 6}`;
 }
 
-function createInningsState(
+export function createInningsState(
   inningsNumber: 1 | 2,
   battingSetup: TeamMatchSetup,
   bowlingSetup: TeamMatchSetup,
@@ -86,8 +103,11 @@ function createInningsState(
 
   const opener1 = battingSetup.battingOrder[0];
   const opener2 = battingSetup.battingOrder[1];
+  const validOpeningBowler = bowlingSetup.tactics.openingBowlers.find((id) =>
+    bowlers.some((b) => b.id === id)
+  );
   const openingBowler =
-    bowlingSetup.tactics.openingBowlers[0] || bowlers[0]?.id || bowlingSetup.xiPlayers[0].id;
+    validOpeningBowler || bowlers[0]?.id || bowlingSetup.xiPlayers[0].id;
 
   const p1 = playerMap.get(opener1)!;
   const p2 = playerMap.get(opener2)!;
@@ -132,12 +152,20 @@ export function createInitialMatchState(params: {
   conditions: MatchConditions;
   homeSetup: TeamMatchSetup;
   awaySetup: TeamMatchSetup;
+  tossOverride?: {
+    winnerFranchiseId: string;
+    decision: 'bat' | 'bowl';
+    tossState?: TossState;
+  };
 }): LiveMatchState {
   const rng = new SeededRNG(`${params.seed}:toss`);
-  const tossWinnerId = rng.next() < 0.5 ? params.homeSetup.franchiseId : params.awaySetup.franchiseId;
+  const tossWinnerId =
+    params.tossOverride?.winnerFranchiseId ||
+    (rng.next() < 0.5 ? params.homeSetup.franchiseId : params.awaySetup.franchiseId);
   // Dew favors chasing in night matches
   const chaseBias = params.conditions.dewFactor > 0.35 ? 0.72 : 0.55;
-  const tossDecision: 'bat' | 'bowl' = rng.next() < chaseBias ? 'bowl' : 'bat';
+  const tossDecision: 'bat' | 'bowl' =
+    params.tossOverride?.decision || (rng.next() < chaseBias ? 'bowl' : 'bat');
 
   const batFirstIsHome =
     (tossWinnerId === params.homeSetup.franchiseId && tossDecision === 'bat') ||
@@ -156,6 +184,7 @@ export function createInitialMatchState(params: {
     awayFranchiseId: params.awaySetup.franchiseId,
     tossWinnerId,
     tossDecision,
+    ...(params.tossOverride?.tossState ? { tossState: params.tossOverride.tossState } : {}),
     conditions: params.conditions,
     currentInnings: 1,
     innings1: createInningsState(1, firstBat, firstBowl, null),
@@ -165,15 +194,19 @@ export function createInitialMatchState(params: {
     winnerFranchiseId: null,
     marginText: null,
     playerOfTheMatchId: null,
-    homeTactics: params.homeSetup.tactics,
-    awayTactics: params.awaySetup.tactics,
+    homeTactics: {
+      ...params.homeSetup.tactics,
+      fieldPositions: validateFieldPlacement(params.homeSetup.tactics.fieldPositions, 0, { autoCorrect: true }).positions,
+    },
+    awayTactics: {
+      ...params.awaySetup.tactics,
+      fieldPositions: validateFieldPlacement(params.awaySetup.tactics.fieldPositions, 0, { autoCorrect: true }).positions,
+    },
   };
 }
 
-function getPhase(over: number, powerplayOvers = 6): 'powerplay' | 'middle' | 'death' {
-  if (over < powerplayOvers) return 'powerplay';
-  if (over < 15) return 'middle';
-  return 'death';
+function getPhase(over: number, powerplayOvers = 6, oversPerInnings = 20): 'powerplay' | 'middle' | 'death' {
+  return getMatchPhase(over, powerplayOvers, oversPerInnings);
 }
 
 export function selectNextBowler(
@@ -341,12 +374,49 @@ export function simulateNextBall(
 
   const over = Math.floor(innings.legalBalls / 6);
   const ballInOver = (innings.legalBalls % 6) + 1;
-  const phase = getPhase(over, rules.powerplayOvers);
+  const phase = getPhase(over, rules.powerplayOvers, rules.oversPerInnings);
+
+  // Apply phase-specific or AI-intelligent field placement at start of over / phase transitions
+  if (bowlingSetup.isAI) {
+    if (ballInOver === 1 || !bowlTactics.fieldPositions?.length) {
+      const personality = FRANCHISE_BY_ID[bowlingSetup.franchiseId]?.aiPersonality || 'balanced';
+      const aiField = selectIntelligentAIField({
+        over,
+        powerplayOvers: rules.powerplayOvers,
+        oversPerInnings: rules.oversPerInnings,
+        personality,
+        bowlingStyle: bowler.bowlingStyle,
+        striker,
+        wickets: innings.wickets,
+        runs: innings.runs,
+        target: innings.target,
+      });
+      bowlTactics.fieldPreset = aiField.preset;
+      bowlTactics.fieldPositions = aiField.positions;
+    }
+  } else if (ballInOver === 1) {
+    if (phase === 'powerplay' && bowlTactics.powerplayField?.length) {
+      bowlTactics.fieldPositions = bowlTactics.powerplayField.map((fp) => ({ ...fp }));
+    } else if (phase === 'middle' && bowlTactics.middleOversField?.length) {
+      bowlTactics.fieldPositions = bowlTactics.middleOversField.map((fp) => ({ ...fp }));
+    } else if (phase === 'death' && bowlTactics.deathOversField?.length) {
+      bowlTactics.fieldPositions = bowlTactics.deathOversField.map((fp) => ({ ...fp }));
+    }
+  }
+
+  // Authoritative final pre-delivery fielding rules gate (hard constraint)
+  const fieldValidation = validateFieldPlacement(bowlTactics.fieldPositions, over, {
+    powerplayOvers: rules.powerplayOvers,
+    oversPerInnings: rules.oversPerInnings,
+    autoCorrect: true,
+  });
+  if (!fieldValidation.valid || fieldValidation.outsideCount > fieldValidation.maxAllowed) {
+    throw new Error(fieldValidation.reason || 'Illegal field placement blocked before delivery.');
+  }
+  bowlTactics.fieldPositions = fieldValidation.positions;
 
   const condMods = evaluateConditionMultipliers(nextState.conditions, innings.inningsNumber);
-  const fieldImpact = computeFieldImpact(
-    bowlTactics.fieldPositions?.length ? bowlTactics.fieldPositions : FIELD_PRESETS.Balanced
-  );
+  const fieldImpact = computeFieldImpact(fieldValidation.positions);
 
   const teamBatApp = batTactics.battingApproach[phase];
   const batterApp = batTactics.batterApproaches[striker.id] || 'Balanced';
@@ -384,13 +454,61 @@ export function simulateNextBall(
 
   // Chase pressure
   let pressureWicketMod = 1.0;
+  let rrrVal: number | null = null;
   if (innings.inningsNumber === 2 && innings.target !== null) {
     const ballsRemaining = Math.max(1, rules.oversPerInnings * 6 - innings.legalBalls);
     const runsNeeded = Math.max(0, innings.target - innings.runs);
-    const rrr = (runsNeeded / ballsRemaining) * 6;
-    if (rrr > 12) pressureWicketMod = 1.22;
-    else if (rrr > 9.5) pressureWicketMod = 1.1;
+    rrrVal = (runsNeeded / ballsRemaining) * 6;
+    if (rrrVal > 12) pressureWicketMod = 1.22;
+    else if (rrrVal > 9.5) pressureWicketMod = 1.1;
   }
+
+  // Trait-driven delivery selection, shot selection, execution, repetition & matchup resolution
+  const deliverySpec = selectBowlerDelivery({
+    bowler,
+    striker,
+    phase,
+    strategy: bowlTactics.deliveryStrategy,
+    recentDeliveries: nextState.recentDeliveries,
+    inningsNumber: innings.inningsNumber,
+    over,
+    rng,
+  });
+  const executedDelivery = executeBowlerDelivery({
+    bowler,
+    spec: deliverySpec,
+    fatigue: bowlerFatigue,
+    recentDeliveries: nextState.recentDeliveries,
+    inningsNumber: innings.inningsNumber,
+    over,
+    rng,
+  });
+  const shotSpec = selectBatterShot({
+    striker,
+    delivery: deliverySpec,
+    isFullToss: executedDelivery.isFullToss,
+    phase,
+    teamApproach: teamBatApp,
+    batterApproach: batterApp,
+    requiredRunRate: rrrVal,
+    wickets: innings.wickets,
+    rng,
+  });
+  const executedShot = executeBatterShot({
+    striker,
+    shot: shotSpec,
+    deliveryExec: executedDelivery.executionQuality,
+    rng,
+  });
+  const matchup = resolveBatterBowlerMatchup({
+    striker,
+    bowler,
+    phase,
+    executedDelivery,
+    executedShot,
+    recentDeliveries: nextState.recentDeliveries,
+    inningsNumber: innings.inningsNumber,
+  });
 
   const ratio = batEffective / Math.max(0.45, bowlEffective);
 
@@ -401,7 +519,15 @@ export function simulateNextBall(
   const baseWicket = 0.044 / Math.pow(ratio, 0.72);
   const pWicket = Math.max(
     0.014,
-    Math.min(0.14, baseWicket * batMods.wicketMod * bowlMods.wicketMod * pressureWicketMod * (1 + fieldImpact.catchBonus))
+    Math.min(
+      0.14,
+      baseWicket *
+        batMods.wicketMod *
+        bowlMods.wicketMod *
+        pressureWicketMod *
+        matchup.wicketRiskMod *
+        (1 + fieldImpact.catchBonus)
+    )
   );
 
   const pSix = Math.max(
@@ -413,6 +539,7 @@ export function simulateNextBall(
         (striker.attributes.power / 75) *
         batMods.boundaryMod *
         bowlMods.boundaryMod *
+        matchup.boundaryMod *
         condMods.boundaryRateMod *
         fieldImpact.boundarySuppression
     )
@@ -426,6 +553,7 @@ export function simulateNextBall(
         (striker.attributes.boundaryAbility / 75) *
         batMods.boundaryMod *
         bowlMods.boundaryMod *
+        matchup.boundaryMod *
         condMods.boundaryRateMod *
         fieldImpact.boundarySuppression
     )

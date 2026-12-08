@@ -8,7 +8,7 @@ import type {
   PlayerSummary,
   TeamBattingApproach,
 } from '../../shared/types.js';
-import { FIELD_PRESETS } from './fielding.js';
+import { FIELD_PRESETS, validateFieldPlacement } from './fielding.js';
 
 export function isSpinBowler(style: BowlingStyle): boolean {
   return (
@@ -93,7 +93,15 @@ export function buildDefaultTactics(
     middleBowlers: (spinners.length >= 2 ? spinners : bowlers.slice(1, 5)).map((b) => b.id),
     deathBowlers: deathSorted.slice(0, 3).map((b) => b.id),
     fieldPreset: 'Powerplay',
-    fieldPositions: FIELD_PRESETS.Powerplay.map((fp) => ({ ...fp })),
+    fieldPositions: validateFieldPlacement(FIELD_PRESETS.Powerplay, 0, { autoCorrect: true }).positions,
+    powerplayField: validateFieldPlacement(FIELD_PRESETS.Powerplay, 0, { autoCorrect: true }).positions,
+    middleOversField: validateFieldPlacement(FIELD_PRESETS.Balanced, 6, { autoCorrect: true }).positions,
+    deathOversField: validateFieldPlacement(FIELD_PRESETS['Death Boundary'], 15, { autoCorrect: true }).positions,
+    fieldPresetsByPhase: {
+      powerplay: 'Powerplay',
+      middle: 'Balanced',
+      death: 'Death Boundary',
+    },
   };
 }
 
