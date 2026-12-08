@@ -4,8 +4,7 @@ import {
   FALLBACK_TEAM_LOGO,
   getPlayerImageUrl,
   getTeamLogoUrl,
-  logMissingImage,
-} from '../lib/supabaseStorage';
+} from '../lib/localAssets';
 
 interface PlayerAvatarProps extends Omit<React.ImgHTMLAttributes<HTMLImageElement>, 'src'> {
   src?: string | null;
@@ -13,13 +12,12 @@ interface PlayerAvatarProps extends Omit<React.ImgHTMLAttributes<HTMLImageElemen
   alt?: string;
 }
 
-export function PlayerAvatar({ src, playerId, alt = '', className = '', ...rest }: PlayerAvatarProps) {
-  const resolved = getPlayerImageUrl(src, playerId);
-  const [imgSrc, setImgSrc] = useState(resolved);
+export function PlayerAvatar({ src, alt = '', className = '', ...rest }: PlayerAvatarProps) {
+  const [imgSrc, setImgSrc] = useState(() => getPlayerImageUrl(src));
 
   useEffect(() => {
-    setImgSrc(getPlayerImageUrl(src, playerId));
-  }, [src, playerId]);
+    setImgSrc(getPlayerImageUrl(src));
+  }, [src]);
 
   return (
     <img
@@ -30,7 +28,6 @@ export function PlayerAvatar({ src, playerId, alt = '', className = '', ...rest 
       className={className}
       onError={() => {
         if (imgSrc !== FALLBACK_PLAYER_AVATAR) {
-          logMissingImage('player', playerId || src || 'unknown', `Failed to load ${imgSrc}`);
           setImgSrc(FALLBACK_PLAYER_AVATAR);
         }
       }}
@@ -46,11 +43,10 @@ interface TeamLogoProps extends Omit<React.ImgHTMLAttributes<HTMLImageElement>, 
 }
 
 export function TeamLogo({ franchiseId, src, alt = '', className = '', ...rest }: TeamLogoProps) {
-  const resolved = src && src.startsWith('http') ? src : getTeamLogoUrl(franchiseId, src || undefined);
-  const [imgSrc, setImgSrc] = useState(resolved);
+  const [imgSrc, setImgSrc] = useState(() => getTeamLogoUrl(franchiseId, src || undefined));
 
   useEffect(() => {
-    setImgSrc(src && src.startsWith('http') ? src : getTeamLogoUrl(franchiseId, src || undefined));
+    setImgSrc(getTeamLogoUrl(franchiseId, src || undefined));
   }, [franchiseId, src]);
 
   return (
@@ -62,7 +58,6 @@ export function TeamLogo({ franchiseId, src, alt = '', className = '', ...rest }
       className={className}
       onError={() => {
         if (imgSrc !== FALLBACK_TEAM_LOGO) {
-          logMissingImage('team', franchiseId || src || 'unknown', `Failed to load ${imgSrc}`);
           setImgSrc(FALLBACK_TEAM_LOGO);
         }
       }}
