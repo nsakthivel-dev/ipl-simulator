@@ -15,6 +15,7 @@ interface BroadcastScorecardProps {
   leagueId?: string;
   fixtureId?: string;
   showBackToMatchCentre?: boolean;
+  showHeader?: boolean;
 }
 
 function calcRunRate(runs: number, legalBalls: number): string {
@@ -29,6 +30,7 @@ export function BroadcastScorecard({
   leagueId,
   fixtureId,
   showBackToMatchCentre = true,
+  showHeader = true,
 }: BroadcastScorecardProps) {
   const inningsList = useMemo(
     () => [match.innings1, match.innings2].filter((i): i is InningsState => Boolean(i)),
@@ -161,6 +163,7 @@ export function BroadcastScorecard({
   return (
     <div className="space-y-5 motion-safe:transition-opacity motion-safe:duration-200">
       {/* 1. PREMIUM MATCH HEADER */}
+      {showHeader && (
       <div
         className="relative overflow-hidden rounded-2xl border bg-[#0E131F] p-5 sm:p-6 shadow-xl"
         style={{
@@ -300,6 +303,7 @@ export function BroadcastScorecard({
           </div>
         )}
       </div>
+      )}
 
       {/* 1B. PLAYER OF THE MATCH SPOTLIGHT */}
       {match.status === 'completed' && potm && potmTheme && (

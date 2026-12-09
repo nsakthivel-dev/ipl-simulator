@@ -149,6 +149,7 @@ export function MatchResultPage() {
           leagueId={leagueId}
           fixtureId={fixtureId}
           showBackToMatchCentre={false}
+          showHeader={false}
         />
       </div>
     </Layout>
