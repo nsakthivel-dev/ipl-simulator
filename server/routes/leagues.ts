@@ -38,6 +38,7 @@ import {
   simulateToUserNextMatch,
 } from '../services/matchService.js';
 import { enrichFixturesWithWaitingInfo } from '../services/fixtureEligibility.js';
+import { getFranchiseHallOfFame } from '../services/franchiseHistoryService.js';
 import {
   applyTrainingSession,
   confirmHumanTrainingSession,
@@ -299,6 +300,25 @@ leaguesRouter.get('/:leagueId/squad/:franchiseId', requireAuth, async (req, res)
     });
   } catch (err: any) {
     res.status(404).json({ error: err.message });
+  }
+});
+
+leaguesRouter.get('/:leagueId/franchise/:franchiseId/hall-of-fame', requireAuth, async (req, res) => {
+  try {
+    const scope = req.query.scope === 'current_season' ? 'current_season' : 'all_time';
+    const seasonLeagueId =
+      typeof req.query.seasonLeagueId === 'string' && req.query.seasonLeagueId
+        ? req.query.seasonLeagueId
+        : undefined;
+    const hof = await getFranchiseHallOfFame({
+      leagueId: String(req.params.leagueId),
+      franchiseId: String(req.params.franchiseId),
+      scope,
+      seasonLeagueId,
+    });
+    res.json(hof);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Failed to load franchise records' });
   }
 });
 
