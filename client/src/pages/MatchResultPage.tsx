@@ -12,13 +12,19 @@ export function MatchResultPage() {
   const { leagueId, fixtureId } = useParams();
   const [match, setMatch] = useState<LiveMatchState | null>(null);
   const [deliveries, setDeliveries] = useState<DeliveryRecord[]>([]);
+  const [playerPortraits, setPlayerPortraits] = useState<Record<string, string>>({});
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (!fixtureId) return;
-    apiFetch<{ match: LiveMatchState; deliveries?: DeliveryRecord[] }>(`/api/matches/${fixtureId}`).then((d) => {
+    apiFetch<{
+      match: LiveMatchState;
+      deliveries?: DeliveryRecord[];
+      playerPortraits?: Record<string, string>;
+    }>(`/api/matches/${fixtureId}`).then((d) => {
       setMatch(d.match);
       setDeliveries(d.deliveries || []);
+      if (d.playerPortraits) setPlayerPortraits(d.playerPortraits);
     });
   }, [fixtureId]);
 
@@ -139,6 +145,7 @@ export function MatchResultPage() {
         <BroadcastScorecard
           match={match}
           deliveries={deliveries}
+          playerPortraits={playerPortraits}
           leagueId={leagueId}
           fixtureId={fixtureId}
           showBackToMatchCentre={false}

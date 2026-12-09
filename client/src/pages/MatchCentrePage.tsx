@@ -797,11 +797,17 @@ export function LiveScorecardPage() {
   useEffect(() => {
     if (!fixtureId) return;
     let cancelled = false;
-    apiFetch<{ match: LiveMatchState; deliveries?: DeliveryRecord[] }>(`/api/matches/${fixtureId}`).then((d) => {
+    apiFetch<{
+      match: LiveMatchState;
+      deliveries?: DeliveryRecord[];
+      playerPortraits?: Record<string, string>;
+    }>(`/api/matches/${fixtureId}`).then((d) => {
       if (cancelled) return;
       setMatch(d.match);
       setDeliveries(d.deliveries || []);
-      if (leagueId && d.match) {
+      if (d.playerPortraits) {
+        setPlayerPortraits(d.playerPortraits);
+      } else if (leagueId && d.match) {
         Promise.all([
           apiFetch<{ players?: Array<{ id: string; portraitUrl?: string }> }>(
             `/api/leagues/${leagueId}/squad/${d.match.homeFranchiseId}`

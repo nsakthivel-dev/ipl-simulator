@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, Award, BarChart3, Flame, Shield, Sparkles, Trophy } from 'lucide-react';
 import { FRANCHISE_BY_ID } from '@shared/franchises';
+import { evaluatePlayerOfTheMatch } from '@shared/playerOfTheMatch';
 import type { DeliveryRecord, InningsState, LiveMatchState } from '@shared/types';
 import { PlayerAvatar, TeamLogo } from '../AssetImages';
 import { getFranchiseTheme } from '../../lib/franchiseThemes';
@@ -187,6 +188,20 @@ export function BroadcastScorecard({
   const partnerships = activeInnings.partnerships || [];
   const fowList = activeInnings.fallOfWickets || [];
 
+  const potm = useMemo(() => {
+    if (match.status !== 'completed') return null;
+    if (match.playerOfTheMatch) return match.playerOfTheMatch;
+    return evaluatePlayerOfTheMatch(match, deliveries, {
+      forcedPlayerId: match.playerOfTheMatchId || undefined,
+    });
+  }, [match, deliveries]);
+
+  const potmFranchise = potm ? FRANCHISE_BY_ID[potm.franchiseId] : null;
+  const potmTheme = potmFranchise ? getFranchiseTheme(potmFranchise.id) : null;
+  const potmPortrait = potm
+    ? potm.portraitUrl || playerPortraits[potm.playerId] || null
+    : null;
+
   return (
     <div className="space-y-5 motion-safe:transition-opacity motion-safe:duration-200">
       {/* 1. PREMIUM MATCH HEADER */}
@@ -329,6 +344,84 @@ export function BroadcastScorecard({
           </div>
         )}
       </div>
+
+      {/* 1B. PLAYER OF THE MATCH SPOTLIGHT */}
+      {match.status === 'completed' && potm && potmTheme && (
+        <div
+          className="relative overflow-hidden rounded-2xl border p-5 sm:p-6 shadow-xl motion-safe:transition-all"
+          style={{
+            borderColor: potmTheme.borderStrong,
+            backgroundImage: `linear-gradient(120deg, ${potmTheme.surfaceTint} 0%, rgba(14, 19, 31, 0.97) 58%, ${potmTheme.surfaceTint} 100%)`,
+          }}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+            <div className="flex items-center gap-4 sm:gap-5">
+              <div
+                className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden border-2 bg-slate-900 shrink-0 shadow-lg"
+                style={{ borderColor: potmTheme.primary }}
+              >
+                <PlayerAvatar
+                  src={potmPortrait}
+                  alt={potm.name}
+                  className="w-full h-full object-cover object-top"
+                />
+              </div>
+
+              <div className="space-y-1.5 min-w-0">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[10px] font-black uppercase tracking-widest"
+                  style={{
+                    backgroundColor: potmTheme.badgeBg,
+                    borderColor: potmTheme.borderStrong,
+                    color: potmTheme.badgeText,
+                  }}
+                >
+                  <Trophy className="w-3 h-3 shrink-0" />
+                  <span>PLAYER OF THE MATCH</span>
+                </div>
+
+                <h2 className="text-xl sm:text-2xl font-black uppercase tracking-tight text-white truncate">
+                  {potm.name}
+                </h2>
+
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
+                  {potmFranchise && (
+                    <span className="inline-flex items-center gap-1.5 font-bold" style={{ color: potmTheme.textOnDark }}>
+                      <TeamLogo
+                        franchiseId={potmFranchise.id}
+                        src={potmFranchise.assets.logo}
+                        alt={potmFranchise.code}
+                        className="w-4 h-4 object-contain"
+                      />
+                      <span>{potmFranchise.name}</span>
+                    </span>
+                  )}
+                  {potm.role && <span className="text-slate-400">• {potm.role}</span>}
+                </div>
+
+                {potm.summary && (
+                  <div className="text-sm font-extrabold text-white pt-0.5">
+                    {potm.summary}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {potm.chips.length > 0 && (
+              <div className="flex flex-wrap sm:justify-end gap-2 max-w-md">
+                {potm.chips.map((chip) => (
+                  <span
+                    key={chip}
+                    className="px-3 py-1.5 rounded-lg bg-slate-900/90 border text-xs font-bold text-slate-100 tabular-nums"
+                    style={{ borderColor: potmTheme.borderSubtle }}
+                  >
+                    {chip}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* 2. INNINGS NAVIGATION */}
       <div className="flex flex-wrap items-center justify-between gap-3">

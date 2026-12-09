@@ -351,6 +351,7 @@ export interface LiveMatchState {
   winnerFranchiseId: string | null;
   marginText: string | null;
   playerOfTheMatchId: string | null;
+  playerOfTheMatch?: import('./playerOfTheMatch.js').PlayerOfTheMatchSummary | null;
   homeTactics: MatchTacticsPlan;
   awayTactics: MatchTacticsPlan;
 }

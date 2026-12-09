@@ -19,6 +19,7 @@ import type {
 } from '../../shared/types.js';
 import { DEFAULT_COMPETITION_RULES } from '../../shared/types.js';
 import { FRANCHISE_BY_ID } from '../../shared/franchises.js';
+import { evaluatePlayerOfTheMatch } from '../../shared/playerOfTheMatch.js';
 import { SeededRNG } from './rng.js';
 import { evaluateConditionMultipliers } from './conditions.js';
 import {
@@ -962,33 +963,10 @@ function finalizeMatchOutcome(state: LiveMatchState, ctx: MatchEngineContext) {
     state.marginText = `${winName} won via Super Over (Match Tied at ${i1.runs})`;
   }
 
-  // Calculate Player of the Match
-  const scores = new Map<string, number>();
-  for (const inn of [i1, i2]) {
-    for (const b of inn.battingCard) {
-      const srBonus = b.balls >= 10 && b.strikeRate > 150 ? 12 : 0;
-      const winBonus = inn.battingFranchiseId === state.winnerFranchiseId ? 1.15 : 0.9;
-      scores.set(b.playerId, (scores.get(b.playerId) ?? 0) + (b.runs * 1.2 + srBonus) * winBonus);
-    }
-    for (const bw of inn.bowlingCard) {
-      const econBonus = bw.ballsBowled >= 12 && bw.economy < 7 ? 15 : 0;
-      const winBonus = inn.bowlingFranchiseId === state.winnerFranchiseId ? 1.15 : 0.9;
-      scores.set(
-        bw.playerId,
-        (scores.get(bw.playerId) ?? 0) + (bw.wickets * 24 + bw.dots * 0.8 + econBonus) * winBonus
-      );
-    }
-  }
-
-  let bestId: string | null = null;
-  let bestScore = -1;
-  for (const [pid, sc] of scores.entries()) {
-    if (sc > bestScore) {
-      bestScore = sc;
-      bestId = pid;
-    }
-  }
-  state.playerOfTheMatchId = bestId;
+  // Calculate Player of the Match using balanced bat/bowl/field/all-round evaluation
+  const potm = evaluatePlayerOfTheMatch(state, state.recentDeliveries || []);
+  state.playerOfTheMatchId = potm?.playerId ?? null;
+  state.playerOfTheMatch = potm ?? null;
   state.status = 'completed';
 }
 

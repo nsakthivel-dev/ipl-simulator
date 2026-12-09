@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { eq, asc, and } from 'drizzle-orm';
+import { eq, asc, and, inArray } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
-import { matches, deliveries, leagueParticipants, fixtures, leagues, playingXis } from '../db/schema.js';
+import { matches, deliveries, leagueParticipants, fixtures, leagues, playingXis, players } from '../db/schema.js';
 import { requireAuth } from '../middleware/auth.js';
 import {
   confirmTossDecision,
@@ -13,6 +13,7 @@ import {
   updateLiveTactics,
 } from '../services/matchService.js';
 import { getTacticalRecommendation } from '../engine/tactics.js';
+import { evaluatePlayerOfTheMatch } from '../../shared/playerOfTheMatch.js';
 import type { LiveMatchState } from '../../shared/types.js';
 
 export const matchesRouter = Router();
@@ -120,9 +121,51 @@ matchesRouter.get('/:fixtureId', requireAuth, async (req, res) => {
       bowlingPlan: bowlTactics.bowlingPlan[phase],
     });
 
+    const playerIdsSet = new Set<string>();
+    for (const innItem of [state.innings1, state.innings2].filter(Boolean)) {
+      for (const b of innItem!.battingCard) playerIdsSet.add(b.playerId);
+      for (const bw of innItem!.bowlingCard) playerIdsSet.add(bw.playerId);
+    }
+    if (state.playerOfTheMatchId) playerIdsSet.add(state.playerOfTheMatchId);
+
+    const playerMeta: Record<string, { role?: string; portraitUrl?: string | null; name?: string }> = {};
+    const playerPortraits: Record<string, string> = {};
+    const idList = Array.from(playerIdsSet);
+    if (idList.length > 0) {
+      const pRows = await db
+        .select({ id: players.id, name: players.name, role: players.role, portraitUrl: players.portraitUrl })
+        .from(players)
+        .where(inArray(players.id, idList));
+      for (const pr of pRows) {
+        playerMeta[pr.id] = { role: pr.role, portraitUrl: pr.portraitUrl, name: pr.name };
+        if (pr.portraitUrl) playerPortraits[pr.id] = pr.portraitUrl;
+      }
+    }
+
+    if (state.status === 'completed') {
+      const evaluated = evaluatePlayerOfTheMatch(state, allDeliveries as any, {
+        forcedPlayerId: state.playerOfTheMatchId || undefined,
+        playerMeta,
+      });
+      if (evaluated) {
+        if (!state.playerOfTheMatchId) {
+          state.playerOfTheMatchId = evaluated.playerId;
+          await db
+            .update(matches)
+            .set({
+              playerOfTheMatchId: evaluated.playerId,
+              stateSnapshot: { ...state, playerOfTheMatch: evaluated } as unknown as Record<string, unknown>,
+            })
+            .where(eq(matches.id, state.matchId));
+        }
+        state.playerOfTheMatch = evaluated;
+      }
+    }
+
     res.json({
       match: state,
       deliveries: allDeliveries,
+      playerPortraits,
       recommendation,
     });
   } catch (err: any) {
