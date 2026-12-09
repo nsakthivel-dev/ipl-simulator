@@ -5,6 +5,7 @@ import { Play, FastForward, Pause, SkipForward, Trophy } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { TeamLogo } from '../components/AssetImages';
 import { CricketField2D } from '../components/CricketField2D';
+import { BroadcastScorecard } from '../components/scorecard/BroadcastScorecard';
 import { apiFetch } from '../lib/api';
 import { soundEngine } from '../lib/sound';
 import { FRANCHISE_BY_ID } from '@shared/franchises';
@@ -790,11 +791,38 @@ export function MatchCentrePage() {
 export function LiveScorecardPage() {
   const { leagueId, fixtureId } = useParams();
   const [match, setMatch] = useState<LiveMatchState | null>(null);
+  const [deliveries, setDeliveries] = useState<DeliveryRecord[]>([]);
+  const [playerPortraits, setPlayerPortraits] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (!fixtureId) return;
-    apiFetch(`/api/matches/${fixtureId}`).then((d) => setMatch(d.match));
-  }, [fixtureId]);
+    let cancelled = false;
+    apiFetch<{ match: LiveMatchState; deliveries?: DeliveryRecord[] }>(`/api/matches/${fixtureId}`).then((d) => {
+      if (cancelled) return;
+      setMatch(d.match);
+      setDeliveries(d.deliveries || []);
+      if (leagueId && d.match) {
+        Promise.all([
+          apiFetch<{ players?: Array<{ id: string; portraitUrl?: string }> }>(
+            `/api/leagues/${leagueId}/squad/${d.match.homeFranchiseId}`
+          ).catch(() => ({ players: [] })),
+          apiFetch<{ players?: Array<{ id: string; portraitUrl?: string }> }>(
+            `/api/leagues/${leagueId}/squad/${d.match.awayFranchiseId}`
+          ).catch(() => ({ players: [] })),
+        ]).then(([homeSq, awaySq]) => {
+          if (cancelled) return;
+          const map: Record<string, string> = {};
+          for (const p of [...(homeSq.players || []), ...(awaySq.players || [])]) {
+            if (p.id && p.portraitUrl) map[p.id] = p.portraitUrl;
+          }
+          setPlayerPortraits(map);
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [leagueId, fixtureId]);
 
   if (!match) {
     return (
@@ -806,94 +834,14 @@ export function LiveScorecardPage() {
 
   return (
     <Layout leagueId={leagueId}>
-      <div className="space-y-5">
-        <div className="flex items-center justify-between">
-          <h1 className="text-2xl font-extrabold text-white">Full Match Scorecard</h1>
-          <Link
-            to={`/league/${leagueId}/match/${fixtureId}`}
-            className="px-4 py-2 rounded-lg bg-amber-500 text-slate-950 font-bold text-xs"
-          >
-            Back to Match Centre
-          </Link>
-        </div>
-
-        {[match.innings1, match.innings2].filter(Boolean).map((inn: any) => {
-          const team = FRANCHISE_BY_ID[inn.battingFranchiseId];
-          return (
-            <div key={inn.inningsNumber} className="bg-[#111622] border border-slate-800 rounded-xl p-5 space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                <div className="flex items-center gap-2.5">
-                  <TeamLogo franchiseId={team?.id} src={team?.assets.logo} alt={team?.code || ''} className="w-8 h-8 object-contain" />
-                  <h2 className="text-lg font-bold text-white">{team?.name}</h2>
-                </div>
-                <div className="text-xl font-black text-amber-400">
-                  {inn.runs}/{inn.wickets} ({inn.oversText} ov)
-                </div>
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead className="text-slate-400 border-b border-slate-800 text-left">
-                    <tr>
-                      <th className="py-2">Batter</th>
-                      <th className="py-2">Dismissal</th>
-                      <th className="text-right">R</th>
-                      <th className="text-right">B</th>
-                      <th className="text-right">4s</th>
-                      <th className="text-right">6s</th>
-                      <th className="text-right">SR</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/60">
-                    {inn.battingCard.map((b: any) => (
-                      <tr key={b.playerId}>
-                        <td className="py-2 font-semibold text-white">{b.name}</td>
-                        <td className="py-2 text-slate-400">{b.dismissalText}</td>
-                        <td className="text-right font-bold text-white">{b.runs}</td>
-                        <td className="text-right">{b.balls}</td>
-                        <td className="text-right">{b.fours}</td>
-                        <td className="text-right">{b.sixes}</td>
-                        <td className="text-right">{b.strikeRate}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              <div className="text-xs text-slate-400">
-                Extras: {inn.extras.total} (Wd {inn.extras.wides}, Nb {inn.extras.noBalls}, B {inn.extras.byes}, Lb {inn.extras.legByes})
-              </div>
-
-              <div className="overflow-x-auto pt-2 border-t border-slate-800">
-                <table className="w-full text-xs">
-                  <thead className="text-slate-400 border-b border-slate-800 text-left">
-                    <tr>
-                      <th className="py-2">Bowler</th>
-                      <th className="text-right">O</th>
-                      <th className="text-right">R</th>
-                      <th className="text-right">W</th>
-                      <th className="text-right">Econ</th>
-                      <th className="text-right">Dots</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/60">
-                    {inn.bowlingCard.filter((bw: any) => bw.ballsBowled > 0).map((bw: any) => (
-                      <tr key={bw.playerId}>
-                        <td className="py-2 font-semibold text-white">{bw.name}</td>
-                        <td className="text-right">{bw.overs}</td>
-                        <td className="text-right">{bw.runsConceded}</td>
-                        <td className="text-right font-bold text-amber-400">{bw.wickets}</td>
-                        <td className="text-right">{bw.economy}</td>
-                        <td className="text-right">{bw.dots}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+      <BroadcastScorecard
+        match={match}
+        deliveries={deliveries}
+        playerPortraits={playerPortraits}
+        leagueId={leagueId}
+        fixtureId={fixtureId}
+        showBackToMatchCentre
+      />
     </Layout>
   );
 }

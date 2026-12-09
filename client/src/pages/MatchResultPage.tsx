@@ -3,18 +3,23 @@ import { Link, useParams } from 'react-router-dom';
 import { Download, Copy, Check, Trophy } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { TeamLogo } from '../components/AssetImages';
+import { BroadcastScorecard } from '../components/scorecard/BroadcastScorecard';
 import { apiFetch } from '../lib/api';
 import { FRANCHISE_BY_ID } from '@shared/franchises';
-import type { LiveMatchState } from '@shared/types';
+import type { DeliveryRecord, LiveMatchState } from '@shared/types';
 
 export function MatchResultPage() {
   const { leagueId, fixtureId } = useParams();
   const [match, setMatch] = useState<LiveMatchState | null>(null);
+  const [deliveries, setDeliveries] = useState<DeliveryRecord[]>([]);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (!fixtureId) return;
-    apiFetch(`/api/matches/${fixtureId}`).then((d) => setMatch(d.match));
+    apiFetch<{ match: LiveMatchState; deliveries?: DeliveryRecord[] }>(`/api/matches/${fixtureId}`).then((d) => {
+      setMatch(d.match);
+      setDeliveries(d.deliveries || []);
+    });
   }, [fixtureId]);
 
   if (!match) {
@@ -67,7 +72,7 @@ export function MatchResultPage() {
 
   return (
     <Layout leagueId={leagueId}>
-      <div className="max-w-4xl mx-auto space-y-5">
+      <div className="max-w-5xl mx-auto space-y-6">
         <div className="bg-[#111622] border border-slate-800 rounded-2xl p-6 text-center space-y-4">
           <Trophy className="w-12 h-12 text-amber-400 mx-auto" />
           <div className="text-xs font-bold uppercase tracking-wider text-amber-400">Official Match Result</div>
@@ -130,6 +135,14 @@ export function MatchResultPage() {
             </Link>
           </div>
         </div>
+
+        <BroadcastScorecard
+          match={match}
+          deliveries={deliveries}
+          leagueId={leagueId}
+          fixtureId={fixtureId}
+          showBackToMatchCentre={false}
+        />
       </div>
     </Layout>
   );
