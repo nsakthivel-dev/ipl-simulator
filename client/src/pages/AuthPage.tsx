@@ -19,6 +19,7 @@ export function AuthPage() {
   const { refreshUser } = useAuth();
   const navigate = useNavigate();
   const nextUrl = searchParams.get('next') || '/dashboard';
+  const isAuctionHandoff = nextUrl.startsWith('/auction-join/');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -59,6 +60,17 @@ export function AuthPage() {
             <p className="text-xs text-slate-400">IPL Cricket Strategy &amp; Management</p>
           </div>
         </div>
+
+        {isAuctionHandoff && (
+          <div className="mb-5 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/40 text-xs space-y-1">
+            <div className="font-extrabold uppercase tracking-wider text-amber-400">
+              CONTINUE YOUR IPL AUCTION
+            </div>
+            <p className="text-slate-300 leading-relaxed">
+              Sign in or create an account to automatically import all 10 auction squads and enter your IPL Game league.
+            </p>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-1 p-1 bg-slate-900 rounded-lg mb-6">
           <button

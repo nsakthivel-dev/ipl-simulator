@@ -44,7 +44,7 @@ export function AuctionJoinPage() {
         }),
       });
       if (res.leagueMode === 'single_player') {
-        navigate(`/league/${res.leagueId}/franchise`, { replace: true });
+        navigate(`/league/${res.leagueId}/franchise?imported=1`, { replace: true });
       } else {
         navigate(`/multiplayer?leagueId=${res.leagueId}`, { replace: true });
       }
@@ -212,6 +212,15 @@ export function AuctionJoinPage() {
               </div>
             ) : (
               <form onSubmit={handleQuickContinue} className="space-y-4">
+                <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/35 text-xs space-y-1">
+                  <div className="font-extrabold uppercase tracking-wider text-amber-400">
+                    CONTINUE YOUR IPL AUCTION
+                  </div>
+                  <p className="text-slate-300 leading-relaxed">
+                    Your completed auction will automatically be imported into {league?.name || 'your IPL Game league'} with all 10 squads once you sign in or create an account.
+                  </p>
+                </div>
+
                 {!mapping.displayName && (
                   <div>
                     <label className="block text-xs font-medium text-slate-300 mb-1">

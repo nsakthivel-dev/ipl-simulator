@@ -230,8 +230,13 @@ export function MultiplayerLobbyPage() {
                 </div>
                 <h2 className="text-xl font-bold text-white">{overview.league.name}</h2>
                 {overview.auctionIntegration && (
-                  <div className="text-[11px] text-emerald-400 mt-0.5">
-                    Imported from Auction Room: {overview.auctionIntegration.auctionRoomId}
+                  <div className="mt-1.5 p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/35 text-xs">
+                    <div className="font-extrabold uppercase tracking-wider text-emerald-400">
+                      YOUR LEAGUE IS READY — INVITE YOUR AUCTION PARTICIPANTS.
+                    </div>
+                    <div className="text-[11px] text-slate-300 mt-0.5">
+                      Share Join Code <span className="font-mono font-bold text-amber-300">{overview.league.roomCode}</span> or the invitation link below. Imported from Auction: {overview.auctionIntegration.auctionRoomId}
+                    </div>
                   </div>
                 )}
               </div>

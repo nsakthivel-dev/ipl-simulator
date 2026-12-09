@@ -11,6 +11,7 @@ import {
 } from '../services/auctionService.js';
 import {
   claimAuctionInvite,
+  getAuctionHandoffStatus,
   getAuctionInviteInfo,
   launchLeagueFromAuction,
 } from '../services/auctionBridgeService.js';
@@ -41,6 +42,16 @@ auctionRouter.post('/launch-league', async (req, res) => {
     res.status(result.idempotent ? 200 : 201).json(result);
   } catch (err: any) {
     res.status(400).json({ error: err.message || 'Failed to launch league from auction' });
+  }
+});
+
+auctionRouter.get('/handoff-status/:auctionRoomId', async (req, res) => {
+  if (!requireAuctionApiKey(req, res)) return;
+  try {
+    const status = await getAuctionHandoffStatus(req.params.auctionRoomId);
+    res.json(status);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to check auction handoff status' });
   }
 });
 

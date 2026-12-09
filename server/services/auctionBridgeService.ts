@@ -358,19 +358,19 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
     }
 
     // Add AI participants for all non-human franchises (preserving AI ownership from auction)
-    for (const f of FRANCHISES) {
-      if (humanFranchiseIds.has(f.id)) continue;
-      await tx.insert(leagueParticipants).values({
-        id: `lp_${crypto.randomUUID()}`,
-        leagueId,
-        userId: null,
-        franchiseId: f.id,
-        displayName: `${f.shortName} AI`,
-        isAI: true,
-        aiPersonality: f.aiPersonality,
-        isReady: true,
-        isConnected: true,
-      });
+    const aiParticipantRows = FRANCHISES.filter((f) => !humanFranchiseIds.has(f.id)).map((f) => ({
+      id: `lp_${crypto.randomUUID()}`,
+      leagueId,
+      userId: null,
+      franchiseId: f.id,
+      displayName: `${f.shortName} AI`,
+      isAI: true,
+      aiPersonality: f.aiPersonality,
+      isReady: true,
+      isConnected: true,
+    }));
+    if (aiParticipantRows.length > 0) {
+      await tx.insert(leagueParticipants).values(aiParticipantRows);
     }
 
     // Load master players & attributes for matching
@@ -381,6 +381,14 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
       masterPlayers.filter((p) => p.externalPlayerId).map((p) => [p.externalPlayerId!, p])
     );
     const byNormName = new Map(masterPlayers.map((p) => [normalizeName(p.name), p]));
+
+    const newMasterPlayersBatch: Array<typeof players.$inferInsert> = [];
+    const newMasterAttrsBatch: Array<typeof playerAttributes.$inferInsert> = [];
+    const squadImportBatch: Array<typeof auctionSquadImports.$inferInsert> = [];
+    const squadPlayersBatch: Array<typeof squadPlayers.$inferInsert> = [];
+    const seasonStatsBatch: Array<typeof playerSeasonStats.$inferInsert> = [];
+    const pointsTableBatch: Array<typeof pointsTables.$inferInsert> = [];
+    const squadRowsBatch: Array<{ squadId: string; captainId: string | null; viceCaptainId: string | null; wicketkeeperId: string | null; defaultTactics: Record<string, unknown> | null }> = [];
 
     for (const fData of payload.franchises) {
       const f = FRANCHISE_BY_CODE[fData.franchiseCode.toUpperCase()];
@@ -442,27 +450,6 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
             pressureHandling: 74,
           };
 
-          await tx.insert(players).values({
-            id: newPlayerId,
-            externalPlayerId: pl.id,
-            name: pl.name,
-            nationality: pl.nationality || 'India',
-            isOverseas: pl.isOverseas,
-            age: pl.age ?? 26,
-            role,
-            battingHand,
-            bowlingStyle,
-            defaultFranchiseId: f.id,
-            portraitUrl,
-            battingRating: ratings.bat,
-            bowlingRating: ratings.bowl,
-            fieldingRating: ratings.field,
-            overallRating: ratings.overall,
-            basePrice: priceLakh,
-          });
-
-          await tx.insert(playerAttributes).values(newAttr);
-
           master = {
             id: newPlayerId,
             externalPlayerId: pl.id,
@@ -481,6 +468,9 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
             overallRating: ratings.overall,
             basePrice: priceLakh,
           };
+
+          newMasterPlayersBatch.push(master);
+          newMasterAttrsBatch.push(newAttr);
 
           byExtId.set(pl.id, master);
           byNormName.set(normalizeName(pl.name), master);
@@ -505,7 +495,7 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
         seenPlayerIds.add(master.id);
 
         const priceLakh = Math.max(0, Math.round(pl.priceCr * 100));
-        await tx.insert(auctionSquadImports).values({
+        squadImportBatch.push({
           id: `asi_${crypto.randomUUID()}`,
           integrationId,
           auctionResultId: payload.auctionResultId,
@@ -572,20 +562,12 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
         battingOrder = squadSummaryList.map((p) => p.id);
       }
 
-      await tx
-        .update(squads)
-        .set({
-          captainId,
-          viceCaptainId,
-          wicketkeeperId,
-          defaultTactics,
-        })
-        .where(eq(squads.id, squadId));
+      squadRowsBatch.push({ squadId, captainId, viceCaptainId, wicketkeeperId, defaultTactics });
 
       for (let i = 0; i < squadSummaryList.length; i++) {
         const p = squadSummaryList[i];
         const orderIdx = battingOrder.indexOf(p.id);
-        await tx.insert(squadPlayers).values({
+        squadPlayersBatch.push({
           id: `sp_${crypto.randomUUID()}`,
           squadId,
           playerId: p.id,
@@ -598,22 +580,49 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
           confidence: p.confidence,
         });
 
-        await tx
-          .insert(playerSeasonStats)
-          .values({
-            id: `pss_${crypto.randomUUID()}`,
-            leagueId,
-            playerId: p.id,
-            franchiseId: f.id,
-          })
-          .onConflictDoNothing();
+        seasonStatsBatch.push({
+          id: `pss_${crypto.randomUUID()}`,
+          leagueId,
+          playerId: p.id,
+          franchiseId: f.id,
+        });
       }
 
-      await tx.insert(pointsTables).values({
+      pointsTableBatch.push({
         id: `pt_${crypto.randomUUID()}`,
         leagueId,
         franchiseId: f.id,
       });
+    }
+
+    if (newMasterPlayersBatch.length > 0) {
+      await tx.insert(players).values(newMasterPlayersBatch);
+    }
+    if (newMasterAttrsBatch.length > 0) {
+      await tx.insert(playerAttributes).values(newMasterAttrsBatch);
+    }
+    if (squadImportBatch.length > 0) {
+      await tx.insert(auctionSquadImports).values(squadImportBatch);
+    }
+    for (const sqMeta of squadRowsBatch) {
+      await tx
+        .update(squads)
+        .set({
+          captainId: sqMeta.captainId,
+          viceCaptainId: sqMeta.viceCaptainId,
+          wicketkeeperId: sqMeta.wicketkeeperId,
+          defaultTactics: sqMeta.defaultTactics,
+        })
+        .where(eq(squads.id, sqMeta.squadId));
+    }
+    if (squadPlayersBatch.length > 0) {
+      await tx.insert(squadPlayers).values(squadPlayersBatch);
+    }
+    if (seasonStatsBatch.length > 0) {
+      await tx.insert(playerSeasonStats).values(seasonStatsBatch).onConflictDoNothing();
+    }
+    if (pointsTableBatch.length > 0) {
+      await tx.insert(pointsTables).values(pointsTableBatch);
     }
 
     // Update missingPlayerReport on integration record
@@ -622,11 +631,13 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
       .set({ missingPlayerReport })
       .where(eq(auctionGameIntegrations.id, integrationId));
 
-    // Generate 70-match IPL schedule + deterministic conditions
+    // Generate 70-match IPL schedule + deterministic conditions in bulk
     const schedule = generateIPLSchedule(leagueId);
+    const fixtureBatch: Array<typeof fixtures.$inferInsert> = [];
+    const conditionsBatch: Array<typeof matchConditions.$inferInsert> = [];
     for (const fx of schedule) {
       const fixtureId = `fx_${leagueId}_${fx.matchNumber}`;
-      await tx.insert(fixtures).values({
+      fixtureBatch.push({
         id: fixtureId,
         leagueId,
         matchNumber: fx.matchNumber,
@@ -640,7 +651,7 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
       });
 
       const cond = generateDeterministicConditions(fx.homeFranchiseId, `${leagueId}:${fx.matchNumber}`);
-      await tx.insert(matchConditions).values({
+      conditionsBatch.push({
         fixtureId,
         pitchType: cond.pitchType,
         weather: cond.weather,
@@ -651,6 +662,12 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
         pitchWear: cond.pitchWear,
         venue: cond.venue,
       });
+    }
+    if (fixtureBatch.length > 0) {
+      await tx.insert(fixtures).values(fixtureBatch);
+    }
+    if (conditionsBatch.length > 0) {
+      await tx.insert(matchConditions).values(conditionsBatch);
     }
 
     await tx.insert(auditEvents).values({
@@ -679,6 +696,45 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
     roomCode,
     missingPlayerReport,
     participantInvites,
+  };
+}
+
+export async function getAuctionHandoffStatus(auctionRoomId: string) {
+  const db = await getDb();
+  const rows = await db
+    .select()
+    .from(auctionGameIntegrations)
+    .where(eq(auctionGameIntegrations.auctionRoomId, auctionRoomId));
+
+  const existing = rows[0];
+  if (!existing || existing.importStatus !== 'COMPLETED') {
+    return { ok: true as const, launched: false as const };
+  }
+
+  const [leagueRow] = await db.select().from(leagues).where(eq(leagues.id, existing.cricketLeagueId));
+  const mappings = await db
+    .select()
+    .from(auctionParticipantMappings)
+    .where(eq(auctionParticipantMappings.integrationId, existing.id));
+
+  return {
+    ok: true as const,
+    launched: true as const,
+    idempotent: true as const,
+    integrationId: existing.id,
+    leagueId: existing.cricketLeagueId,
+    leagueMode: leagueRow?.mode || 'multiplayer_live',
+    leagueName: leagueRow?.name || '',
+    roomCode: leagueRow?.roomCode || '',
+    missingPlayerReport: existing.missingPlayerReport,
+    participantInvites: mappings.map((m) => ({
+      auctionUserId: m.auctionUserId,
+      displayName: m.displayName,
+      franchiseId: m.franchiseId,
+      franchiseCode: FRANCHISE_BY_ID[m.franchiseId]?.code || '',
+      isHost: m.isHost,
+      inviteToken: m.inviteToken,
+    })),
   };
 }
 

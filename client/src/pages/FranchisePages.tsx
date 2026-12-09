@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { CheckCircle2 } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { TeamLogo } from '../components/AssetImages';
 import { FRANCHISES, FRANCHISE_BY_ID } from '@shared/franchises';
@@ -47,6 +48,8 @@ export function FranchiseSelectPage() {
 
 export function MyFranchisePage() {
   const { leagueId } = useParams();
+  const [searchParams] = useSearchParams();
+  const isImportedBanner = searchParams.get('imported') === '1';
   const [overview, setOverview] = useState<any | null>(null);
   const [squad, setSquad] = useState<any | null>(null);
 
@@ -80,6 +83,35 @@ export function MyFranchisePage() {
   return (
     <Layout leagueId={leagueId} franchiseId={f.id}>
       <div className="space-y-5">
+        {(isImportedBanner || overview.auctionIntegration) && (
+          <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/40 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+              <div>
+                <div className="text-xs font-extrabold uppercase tracking-wider text-emerald-400">
+                  AUCTION IMPORTED SUCCESSFULLY — YOUR IPL LEAGUE IS READY.
+                </div>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  All 10 auction squads, retained players, and winning prices are active across this league.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <Link
+                to={`/league/${leagueId}/squads`}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white"
+              >
+                View All 10 Squads
+              </Link>
+              <Link
+                to={`/league/${leagueId}/season`}
+                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-xs font-bold text-slate-950"
+              >
+                Open Season Schedule
+              </Link>
+            </div>
+          </div>
+        )}
         <div className="bg-[#111622] border border-slate-800 rounded-2xl overflow-hidden">
           <img src={f.assets.banner} alt={f.name} className="w-full h-40 object-cover" />
           <div className="p-5 flex flex-wrap items-center justify-between gap-4">

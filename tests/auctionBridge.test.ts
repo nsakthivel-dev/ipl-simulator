@@ -283,5 +283,14 @@ describe('Auction-to-Cricket-Game Bridge Integration', () => {
     expect(cheSquadRes.body.players).toHaveLength(15);
     const expectedCheFirstPlayer = franchisesPayload.find((f) => f.franchiseCode === 'CHE')!.players[0].name;
     expect(cheSquadRes.body.players.some((p: any) => p.name === expectedCheFirstPlayer)).toBe(true);
+
+    // Timeout recovery endpoint returns completed handoff status without duplicate creation
+    const statusRes = await request(app)
+      .get(`/api/auction/handoff-status/${encodeURIComponent(snapshotId)}`)
+      .set('x-auction-api-key', apiKey);
+    expect(statusRes.status).toBe(200);
+    expect(statusRes.body.launched).toBe(true);
+    expect(statusRes.body.leagueId).toBe(res1.body.leagueId);
+    expect(statusRes.body.leagueMode).toBe('single_player');
   });
 });
