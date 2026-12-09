@@ -1,14 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
-import { Play, FastForward, Pause, SkipForward, Trophy } from 'lucide-react';
+import { Play, FastForward, Pause, SkipForward, Trophy, X } from 'lucide-react';
 import { Layout } from '../components/Layout';
-import { TeamLogo } from '../components/AssetImages';
+import { PlayerAvatar, TeamLogo } from '../components/AssetImages';
 import { CricketField2D } from '../components/CricketField2D';
 import { BroadcastScorecard } from '../components/scorecard/BroadcastScorecard';
+import { FormBadge } from '../components/TrainingCentrePanel';
+import { getFranchiseTheme } from '../lib/franchiseThemes';
 import { apiFetch } from '../lib/api';
 import { soundEngine } from '../lib/sound';
 import { FRANCHISE_BY_ID } from '@shared/franchises';
+import { getPlayerIntelligence } from '@shared/playerIntelligence';
+import { computeOverProgression } from '@shared/overProgression';
 import type {
   BatterApproach,
   BowlingPlan,
@@ -41,6 +45,9 @@ export function MatchCentrePage() {
   const [draftField, setDraftField] = useState<FielderPosition[] | null>(null);
   const [editingEnd, setEditingEnd] = useState<1 | 2 | null>(null);
   const [tacticError, setTacticError] = useState('');
+  const [playerLiveMeta, setPlayerLiveMeta] = useState<Record<string, any>>({});
+  const [inspectedPlayerId, setInspectedPlayerId] = useState<string | null>(null);
+  const [confirmFastSim, setConfirmFastSim] = useState(false);
 
   const loadMatch = async () => {
     if (!fixtureId || !leagueId) return;
@@ -64,6 +71,7 @@ export function MatchCentrePage() {
     setMatch(data.match);
     setDeliveries(reconcileDeliveries([], data.deliveries || [], 'replace', data.match?.matchId));
     setRecommendation(data.recommendation);
+    if (data.playerLiveMeta) setPlayerLiveMeta(data.playerLiveMeta);
   };
 
   useEffect(() => {
@@ -151,14 +159,19 @@ export function MatchCentrePage() {
   const inn = match.currentInnings === 1 ? match.innings1 : match.innings2!;
   const batTeam = FRANCHISE_BY_ID[inn.battingFranchiseId];
   const bowlTeam = FRANCHISE_BY_ID[inn.bowlingFranchiseId];
+  const batTheme = getFranchiseTheme(batTeam?.id);
+  const bowlTheme = getFranchiseTheme(bowlTeam?.id);
   const currentOver = Math.floor(inn.legalBalls / 6);
   const phase = currentOver < 6 ? 'powerplay' : currentOver < 15 ? 'middle' : 'death';
+  const phaseLabel = phase === 'powerplay' ? 'Powerplay (1-6)' : phase === 'middle' ? 'Middle Overs (7-15)' : 'Death Overs (16-20)';
 
   const crr = inn.legalBalls > 0 ? ((inn.runs / inn.legalBalls) * 6).toFixed(2) : '0.00';
   const ballsLeft = 120 - inn.legalBalls;
+  const projectedScore = inn.legalBalls >= 6 ? Math.round((inn.runs / inn.legalBalls) * 120) : null;
   const runsNeeded = inn.target ? Math.max(0, inn.target - inn.runs) : null;
   const rrr =
     runsNeeded !== null && ballsLeft > 0 ? ((runsNeeded / ballsLeft) * 6).toFixed(2) : null;
+  const wicketsLeft = Math.max(0, 10 - inn.wickets);
 
   const striker = inn.battingCard.find((b) => b.playerId === inn.strikerId);
   const nonStriker = inn.battingCard.find((b) => b.playerId === inn.nonStrikerId);
@@ -174,57 +187,102 @@ export function MatchCentrePage() {
   const userIsBatting = myFranchiseId === inn.battingFranchiseId;
   const userIsBowling = myFranchiseId === inn.bowlingFranchiseId;
   const lastBall = deliveries.at(-1) || match.recentDeliveries.at(-1) || null;
+  const currentOverDeliveries = deliveries.filter(
+    (d) => d.inningsNumber === inn.inningsNumber && d.over === currentOver
+  );
+  const overProg = computeOverProgression(deliveries, inn.inningsNumber);
+  const recentOvers = overProg ? overProg.overs.slice(-6) : [];
+  const nextUpBatter = inn.battingCard.find(
+    (b) => !b.isOut && b.playerId !== inn.strikerId && b.playerId !== inn.nonStrikerId && b.balls === 0
+  );
+
+  const getPlayerIntel = (pid?: string | null) => {
+    if (!pid) return null;
+    const meta = playerLiveMeta[pid];
+    return getPlayerIntelligence(meta?.externalPlayerId || pid) || getPlayerIntelligence(pid);
+  };
 
   return (
     <Layout leagueId={leagueId} franchiseId={myFranchiseId}>
       <div className="space-y-4">
-        {/* TOP SCOREBOARD BAR */}
-        <div className="bg-[#111622] border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <TeamLogo franchiseId={batTeam?.id} src={batTeam?.assets.logo} alt={batTeam?.code || ''} className="w-11 h-11 object-contain" />
-            <div>
-              <div className="text-xs text-slate-400">
-                {batTeam?.name} vs {bowlTeam?.code} • Innings {inn.inningsNumber}
+        {/* TOP BROADCAST SCOREBOARD HEADER */}
+        <div
+          className="relative overflow-hidden rounded-2xl border bg-[#0E131F] p-4 sm:p-5 shadow-xl motion-safe:transition-colors"
+          style={{
+            borderColor: batTheme.borderStrong,
+            backgroundImage: `linear-gradient(110deg, ${batTheme.surfaceTint} 0%, rgba(14, 19, 31, 0.96) 58%, ${bowlTheme.surfaceTint} 100%)`,
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5">
+              <div
+                className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl p-1.5 flex items-center justify-center border shrink-0"
+                style={{ backgroundColor: batTeam?.secondaryColor, borderColor: batTheme.borderStrong }}
+              >
+                <TeamLogo franchiseId={batTeam?.id} src={batTeam?.assets.logo} alt={batTeam?.code || ''} className="w-full h-full object-contain" />
               </div>
-              <div className="text-2xl sm:text-3xl font-black text-white tracking-tight">
-                {batTeam?.code} {inn.runs}/{inn.wickets}{' '}
-                <span className="text-base font-semibold text-slate-400">({inn.oversText} ov)</span>
+              <div>
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold uppercase tracking-wider">
+                  <span
+                    className="px-2 py-0.5 rounded-full border"
+                    style={{ backgroundColor: batTheme.badgeBg, borderColor: batTheme.borderStrong, color: batTheme.badgeText }}
+                  >
+                    {match.status === 'completed' ? 'Final' : match.status === 'paused' ? 'Paused' : 'Live'} • Innings {inn.inningsNumber}
+                  </span>
+                  <span className="text-slate-300">{batTeam?.name} vs {bowlTeam?.code}</span>
+                  <span className="text-slate-400">• {phaseLabel}</span>
+                </div>
+                <div className="text-2xl sm:text-3xl font-black text-white tracking-tight tabular-nums mt-0.5">
+                  <span style={{ color: batTheme.textOnDark }}>{batTeam?.code}</span> {inn.runs}/{inn.wickets}{' '}
+                  <span className="text-base font-semibold text-slate-300">({inn.oversText} ov)</span>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-4 text-xs">
-            <div>
-              <div className="text-slate-400">CRR</div>
-              <div className="font-bold text-white text-sm">{crr}</div>
-            </div>
-            {inn.target && (
-              <>
-                <div>
-                  <div className="text-slate-400">Target</div>
-                  <div className="font-bold text-amber-400 text-sm">{inn.target}</div>
-                </div>
-                <div>
-                  <div className="text-slate-400">Need</div>
-                  <div className="font-bold text-sky-400 text-sm">
-                    {runsNeeded} off {ballsLeft}b (RRR {rrr})
+            <div className="flex flex-wrap items-center gap-4 text-xs">
+              <div className="px-3 py-1.5 rounded-xl bg-slate-900/80 border border-slate-800">
+                <div className="text-[10px] text-slate-400 uppercase">CRR</div>
+                <div className="font-black text-white text-sm tabular-nums">{crr}</div>
+              </div>
+              {inn.target ? (
+                <>
+                  <div className="px-3 py-1.5 rounded-xl bg-slate-900/80 border border-slate-800">
+                    <div className="text-[10px] text-slate-400 uppercase">Target</div>
+                    <div className="font-black text-amber-400 text-sm tabular-nums">{inn.target}</div>
                   </div>
+                  <div className="px-3 py-1.5 rounded-xl bg-slate-900/80 border border-slate-800">
+                    <div className="text-[10px] text-slate-400 uppercase">Equation</div>
+                    <div className="font-black text-sky-400 text-sm tabular-nums">
+                      Need {runsNeeded} off {ballsLeft}b (RRR {rrr ?? '—'}) • {wicketsLeft} wkts
+                    </div>
+                  </div>
+                </>
+              ) : (
+                projectedScore !== null && (
+                  <div className="px-3 py-1.5 rounded-xl bg-slate-900/80 border border-slate-800">
+                    <div className="text-[10px] text-slate-400 uppercase">Projected</div>
+                    <div className="font-black text-amber-300 text-sm tabular-nums">~{projectedScore}</div>
+                  </div>
+                )
+              )}
+              <div className="flex items-center gap-2">
+                <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold" style={{ borderColor: bowlTheme.borderSubtle, backgroundColor: bowlTheme.surfaceTint, color: bowlTheme.textOnDark }}>
+                  <TeamLogo franchiseId={bowlTeam?.id} src={bowlTeam?.assets.logo} alt={bowlTeam?.code || ''} className="w-4 h-4 object-contain" />
+                  <span>Bowling: {bowlTeam?.code}</span>
                 </div>
-              </>
-            )}
-            <div className="flex gap-2">
-              <Link
-                to={`/league/${leagueId}/match/${fixtureId}/scorecard`}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 font-semibold text-white"
-              >
-                Scorecard
-              </Link>
-              <Link
-                to={`/league/${leagueId}/match/${fixtureId}/commentary`}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 font-semibold text-white"
-              >
-                Commentary
-              </Link>
+                <Link
+                  to={`/league/${leagueId}/match/${fixtureId}/scorecard`}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 font-semibold text-white border border-slate-700"
+                >
+                  Scorecard
+                </Link>
+                <Link
+                  to={`/league/${leagueId}/match/${fixtureId}/commentary`}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 font-semibold text-white border border-slate-700"
+                >
+                  Commentary
+                </Link>
+              </div>
             </div>
           </div>
         </div>
@@ -249,31 +307,85 @@ export function MatchCentrePage() {
 
         {/* 3-COLUMN MATCH CENTRE */}
         <div className="grid lg:grid-cols-12 gap-4 items-stretch">
-          {/* LEFT: Batting */}
-          <div className="lg:col-span-4 bg-[#111622] border border-slate-800 rounded-xl p-3.5 flex flex-col gap-2.5 min-h-0 lg:max-h-[760px]">
-            <div className="flex items-center justify-between shrink-0">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">Crease &amp; Batting</h2>
+          {/* LEFT: Batting & Player Information (Batting Team Theme) */}
+          <div
+            className="lg:col-span-4 bg-[#111622] border rounded-2xl p-3.5 flex flex-col gap-2.5 min-h-0 lg:max-h-[820px]"
+            style={{ borderColor: batTheme.borderSubtle }}
+          >
+            <div className="flex items-center justify-between shrink-0 pb-1 border-b" style={{ borderColor: batTheme.borderSubtle }}>
+              <div className="flex items-center gap-2">
+                <TeamLogo franchiseId={batTeam?.id} src={batTeam?.assets.logo} alt={batTeam?.code || ''} className="w-5 h-5 object-contain" />
+                <h2 className="text-xs font-extrabold uppercase tracking-wider" style={{ color: batTheme.textOnDark }}>
+                  Crease &amp; Batting • {batTeam?.code}
+                </h2>
+              </div>
               {activePartnership && (
-                <span className="text-[11px] text-sky-400">
+                <span className="text-[11px] font-semibold text-sky-400 tabular-nums">
                   P&apos;ship: {activePartnership.runs} ({activePartnership.balls})
                 </span>
               )}
             </div>
 
-            <div className="space-y-1.5 shrink-0">
-              {[striker, nonStriker].filter(Boolean).map((b: any, i) => (
-                <div key={b.playerId} className="p-2 rounded-lg bg-slate-900 border border-slate-800 flex justify-between items-center text-xs">
-                  <div className="min-w-0 pr-2">
-                    <div className="font-bold text-white truncate">
-                      {b.name} {i === 0 ? '*' : ''}
+            <div className="space-y-2 shrink-0">
+              {[striker, nonStriker].filter(Boolean).map((b: any, i) => {
+                const isStriker = i === 0;
+                const meta = playerLiveMeta[b.playerId];
+                const intel = getPlayerIntel(b.playerId);
+                return (
+                  <div
+                    key={b.playerId}
+                    onClick={() => setInspectedPlayerId(b.playerId)}
+                    className="p-2.5 rounded-xl border cursor-pointer motion-safe:transition-colors hover:bg-white/[0.03]"
+                    style={{
+                      backgroundColor: isStriker ? batTheme.surfaceTint : 'rgba(15, 23, 42, 0.75)',
+                      borderColor: isStriker ? batTheme.borderStrong : 'rgba(51, 65, 85, 0.7)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <PlayerAvatar
+                          src={meta?.portraitUrl}
+                          playerId={b.playerId}
+                          alt={b.name}
+                          className="w-10 h-10 rounded-full object-cover object-top bg-slate-800 border border-slate-700 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-extrabold text-xs text-white truncate">{b.name}</span>
+                            {isStriker && (
+                              <span
+                                className="px-1.5 py-0.2 rounded text-[9px] font-black uppercase"
+                                style={{ backgroundColor: batTheme.badgeBg, color: batTheme.badgeText }}
+                              >
+                                Striker *
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-400 tabular-nums">
+                            SR {b.strikeRate} • 4s:{b.fours} 6s:{b.sixes} {meta?.ovr ? `• OVR ${meta.ovr}` : ''}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="text-lg font-black shrink-0 tabular-nums" style={{ color: isStriker ? batTheme.textOnDark : '#FFFFFF' }}>
+                        {b.runs} <span className="text-xs font-normal text-slate-400">({b.balls})</span>
+                      </div>
                     </div>
-                    <div className="text-[11px] text-slate-400">SR {b.strikeRate} • 4s:{b.fours} 6s:{b.sixes}</div>
+
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                      {meta ? (
+                        <FormBadge form={meta.form} trend={meta.formTrend} />
+                      ) : (
+                        <span className="text-slate-500">Form: New</span>
+                      )}
+                      {intel && (
+                        <span className="text-slate-400 truncate max-w-[190px]">
+                          {intel.primaryTrait} • {intel.secondaryTrait}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div className="text-base font-black text-amber-400 shrink-0 tabular-nums">
-                    {b.runs} <span className="text-xs font-normal text-slate-400">({b.balls})</span>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             <div className="pt-2 border-t border-slate-800 flex-1 min-h-0 overflow-y-auto pr-1">
@@ -287,14 +399,42 @@ export function MatchCentrePage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
-                  {inn.battingCard.map((row) => (
-                    <tr key={row.playerId} className={row.isOut ? 'text-slate-500' : 'text-slate-200'}>
-                      <td className="py-1.5 pr-2 truncate max-w-[155px]">{row.name}</td>
-                      <td className="text-right font-bold tabular-nums">{row.runs}</td>
-                      <td className="text-right tabular-nums">{row.balls}</td>
-                      <td className="text-right tabular-nums">{row.strikeRate}</td>
-                    </tr>
-                  ))}
+                  {inn.battingCard.map((row) => {
+                    const meta = playerLiveMeta[row.playerId];
+                    const isActive = row.playerId === inn.strikerId || row.playerId === inn.nonStrikerId;
+                    const isNextUp = nextUpBatter?.playerId === row.playerId;
+                    return (
+                      <tr
+                        key={row.playerId}
+                        onClick={() => setInspectedPlayerId(row.playerId)}
+                        className={`cursor-pointer hover:bg-white/[0.03] ${row.isOut ? 'text-slate-500' : 'text-slate-200'}`}
+                      >
+                        <td className="py-1.5 pr-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <PlayerAvatar
+                              src={meta?.portraitUrl}
+                              playerId={row.playerId}
+                              alt={row.name}
+                              className="w-5 h-5 rounded-full object-cover object-top bg-slate-800 shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="truncate max-w-[130px] font-semibold">
+                                {row.name}
+                                {isActive && <span className="ml-1 text-[9px] text-amber-400 font-bold">*</span>}
+                                {isNextUp && <span className="ml-1 text-[9px] text-sky-400 font-bold">(Next)</span>}
+                              </div>
+                              <div className="text-[9px] text-slate-500 truncate max-w-[140px]">
+                                {row.isOut ? row.dismissalText : meta ? `Form ${meta.form}` : 'Yet to bat'}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="text-right font-bold tabular-nums">{row.runs}</td>
+                        <td className="text-right tabular-nums">{row.balls}</td>
+                        <td className="text-right tabular-nums">{row.strikeRate}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -399,62 +539,180 @@ export function MatchCentrePage() {
               </div>
             )}
 
+            {/* Current Over Balls & Recent Overs Timeline */}
+            <div className="w-full space-y-2 pt-1 border-t border-slate-800/80">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="font-bold uppercase tracking-wider text-slate-400">
+                  This Over ({currentOver + 1})
+                </span>
+                <div className="flex items-center gap-1 overflow-x-auto">
+                  {currentOverDeliveries.length === 0 ? (
+                    <span className="text-slate-500 text-[10px]">Ready</span>
+                  ) : (
+                    currentOverDeliveries.map((d) => (
+                      <span
+                        key={getStableDeliveryKey(d, match.matchId)}
+                        className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black shrink-0 ${
+                          d.isWicket
+                            ? 'bg-rose-500 text-white'
+                            : d.isSix
+                              ? 'bg-purple-500 text-white'
+                              : d.isFour
+                                ? 'bg-sky-500 text-slate-950'
+                                : 'bg-slate-800 text-slate-200'
+                        }`}
+                      >
+                        {d.isWicket ? 'W' : d.extraType === 'Wide' ? 'Wd' : d.extraType === 'No-ball' ? 'Nb' : d.runsBatter + d.runsExtras}
+                      </span>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {recentOvers.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  {recentOvers.map((ov) => (
+                    <div
+                      key={ov.over}
+                      className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-[10px] tabular-nums shrink-0"
+                    >
+                      <span className="text-slate-400">Ov{ov.over}:</span>{' '}
+                      <span className="font-bold text-white">{ov.runs}</span>
+                      {ov.wickets > 0 && <span className="text-rose-400 font-black ml-0.5">{ov.wickets}W</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {match.status !== 'completed' && (
-              <div className="w-full grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2">
-                <button
-                  onClick={() => handleStep('ball')}
-                  disabled={busy || match.status === 'paused'}
-                  className="py-2 px-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center justify-center gap-1"
-                >
-                  <Play className="w-3.5 h-3.5" /> Next Ball
-                </button>
-                <button
-                  onClick={() => handleStep('over')}
-                  disabled={busy || match.status === 'paused'}
-                  className="py-2 px-2 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center justify-center gap-1"
-                >
-                  <SkipForward className="w-3.5 h-3.5" /> Play Over
-                </button>
-                <button
-                  onClick={() => handleStep('innings')}
-                  disabled={busy || match.status === 'paused'}
-                  className="py-2 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white font-semibold text-xs"
-                >
-                  Auto Innings
-                </button>
-                <button
-                  onClick={() => handleStep('full')}
-                  disabled={busy || match.status === 'paused'}
-                  className="py-2 px-2 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 font-bold text-xs flex items-center justify-center gap-1"
-                >
-                  <FastForward className="w-3.5 h-3.5" /> Fast Sim
-                </button>
-                <button
-                  onClick={handlePauseToggle}
-                  className="col-span-2 sm:col-span-2 py-2 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold text-xs flex items-center justify-center gap-1"
-                >
-                  <Pause className="w-3.5 h-3.5" /> {match.status === 'paused' ? 'Resume Match' : 'Pause'}
-                </button>
+              <div className="w-full space-y-2 pt-1">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  <button
+                    onClick={() => handleStep('ball')}
+                    disabled={busy || match.status === 'paused'}
+                    className="py-2 px-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center justify-center gap-1"
+                  >
+                    <Play className="w-3.5 h-3.5" /> Next Ball
+                  </button>
+                  <button
+                    onClick={() => handleStep('over')}
+                    disabled={busy || match.status === 'paused'}
+                    className="py-2 px-2 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center justify-center gap-1"
+                  >
+                    <SkipForward className="w-3.5 h-3.5" /> Play Over
+                  </button>
+                  <button
+                    onClick={() => handleStep('innings')}
+                    disabled={busy || match.status === 'paused'}
+                    className="py-2 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white font-semibold text-xs"
+                  >
+                    Auto Innings
+                  </button>
+                  <button
+                    onClick={() => setConfirmFastSim(true)}
+                    disabled={busy || match.status === 'paused'}
+                    className="py-2 px-2 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 font-bold text-xs flex items-center justify-center gap-1"
+                  >
+                    <FastForward className="w-3.5 h-3.5" /> Fast Sim
+                  </button>
+                  <button
+                    onClick={handlePauseToggle}
+                    className="col-span-2 sm:col-span-2 py-2 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold text-xs flex items-center justify-center gap-1"
+                  >
+                    <Pause className="w-3.5 h-3.5" /> {match.status === 'paused' ? 'Resume Match' : 'Pause'}
+                  </button>
+                </div>
+
+                {confirmFastSim && (
+                  <div className="p-2.5 rounded-lg bg-slate-950 border border-emerald-500/40 flex items-center justify-between gap-2 text-xs">
+                    <span className="text-slate-200">Simulate remaining match to completion?</span>
+                    <div className="flex gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmFastSim(false);
+                          handleStep('full');
+                        }}
+                        className="px-2.5 py-1 rounded bg-emerald-500 text-slate-950 font-bold"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmFastSim(false)}
+                        className="px-2.5 py-1 rounded bg-slate-800 text-slate-300"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
 
-          {/* RIGHT: Bowling & Live Tactics */}
-          <div className="lg:col-span-4 bg-[#111622] border border-slate-800 rounded-xl p-4 space-y-3">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">Bowling &amp; Tactics</h2>
-
-            {currentBowler && (
-              <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 flex justify-between items-center text-xs">
-                <div>
-                  <div className="font-bold text-white">{currentBowler.name}</div>
-                  <div className="text-[11px] text-slate-400">{currentBowler.bowlingStyle}</div>
-                </div>
-                <div className="font-black text-sky-400">
-                  {currentBowler.wickets}-{currentBowler.runsConceded}{' '}
-                  <span className="text-slate-400 font-normal">({currentBowler.overs})</span>
-                </div>
+          {/* RIGHT: Bowling & Live Tactics (Bowling Team Theme) */}
+          <div
+            className="lg:col-span-4 bg-[#111622] border rounded-2xl p-4 space-y-3"
+            style={{ borderColor: bowlTheme.borderSubtle }}
+          >
+            <div className="flex items-center justify-between pb-1 border-b" style={{ borderColor: bowlTheme.borderSubtle }}>
+              <div className="flex items-center gap-2">
+                <TeamLogo franchiseId={bowlTeam?.id} src={bowlTeam?.assets.logo} alt={bowlTeam?.code || ''} className="w-5 h-5 object-contain" />
+                <h2 className="text-xs font-extrabold uppercase tracking-wider" style={{ color: bowlTheme.textOnDark }}>
+                  Bowling &amp; Tactics • {bowlTeam?.code}
+                </h2>
               </div>
-            )}
+            </div>
+
+            {currentBowler && (() => {
+              const bMeta = playerLiveMeta[currentBowler.playerId];
+              const bIntel = getPlayerIntel(currentBowler.playerId);
+              return (
+                <div
+                  onClick={() => setInspectedPlayerId(currentBowler.playerId)}
+                  className="p-2.5 rounded-xl border cursor-pointer motion-safe:transition-colors hover:bg-white/[0.03]"
+                  style={{ backgroundColor: bowlTheme.surfaceTint, borderColor: bowlTheme.borderStrong }}
+                >
+                  <div className="flex justify-between items-center gap-2 text-xs">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <PlayerAvatar
+                        src={bMeta?.portraitUrl}
+                        playerId={currentBowler.playerId}
+                        alt={currentBowler.name}
+                        className="w-10 h-10 rounded-full object-cover object-top bg-slate-800 border border-slate-700 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="font-extrabold text-white truncate">{currentBowler.name}</div>
+                        <div className="text-[10px] text-slate-400">
+                          {currentBowler.bowlingStyle} {bMeta?.ovr ? `• OVR ${bMeta.ovr}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0 tabular-nums">
+                      <div className="text-base font-black" style={{ color: bowlTheme.textOnDark }}>
+                        {currentBowler.wickets}-{currentBowler.runsConceded}{' '}
+                        <span className="text-xs text-slate-400 font-normal">({currentBowler.overs})</span>
+                      </div>
+                      <div className="text-[10px] text-slate-400">Econ {currentBowler.economy.toFixed(2)}</div>
+                    </div>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                    {bMeta ? (
+                      <FormBadge form={bMeta.form} trend={bMeta.formTrend} />
+                    ) : (
+                      <span className="text-slate-500">Form: New</span>
+                    )}
+                    {bIntel && (
+                      <span className="text-slate-400 truncate max-w-[190px]">
+                        {bIntel.primaryTrait} • Weak: {bIntel.weakness}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             {match.status !== 'completed' && (userIsBatting || userIsBowling) && (
               <div className="space-y-2.5 pt-2 border-t border-slate-800 text-xs">
@@ -784,6 +1042,80 @@ export function MatchCentrePage() {
           </div>
         </div>
       </div>
+
+      {/* IN-PAGE PLAYER QUICK PROFILE MODAL */}
+      {inspectedPlayerId && (() => {
+        const meta = playerLiveMeta[inspectedPlayerId];
+        const intel = getPlayerIntel(inspectedPlayerId);
+        const batStat = inn.battingCard.find((x) => x.playerId === inspectedPlayerId);
+        const bowlStat = inn.bowlingCard.find((x) => x.playerId === inspectedPlayerId);
+        return (
+          <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={() => setInspectedPlayerId(null)}>
+            <div
+              className="w-full max-w-md bg-[#111622] border border-slate-700 rounded-2xl p-5 space-y-4 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <PlayerAvatar
+                    src={meta?.portraitUrl}
+                    playerId={inspectedPlayerId}
+                    alt={meta?.name || batStat?.name || bowlStat?.name || 'Player'}
+                    className="w-14 h-14 rounded-xl object-cover object-top bg-slate-800 border border-slate-700 shrink-0"
+                  />
+                  <div>
+                    <h3 className="text-base font-black text-white">
+                      {meta?.name || batStat?.name || bowlStat?.name}
+                    </h3>
+                    <div className="text-xs text-slate-400">
+                      {meta?.role || batStat?.role} {meta?.ovr ? `• OVR ${meta.ovr}` : ''}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setInspectedPlayerId(null)}
+                  className="p-1 text-slate-400 hover:text-white"
+                  aria-label="Close profile"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {meta ? (
+                  <FormBadge form={meta.form} trend={meta.formTrend} />
+                ) : (
+                  <span className="text-xs text-slate-400">Form: Insufficient Data</span>
+                )}
+              </div>
+
+              {intel && (
+                <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 text-xs space-y-1">
+                  <div><span className="text-slate-400">Primary Trait:</span> <strong className="text-emerald-300">{intel.primaryTrait}</strong></div>
+                  <div><span className="text-slate-400">Secondary Trait:</span> <strong className="text-sky-300">{intel.secondaryTrait}</strong></div>
+                  <div><span className="text-slate-400">Weakness:</span> <strong className="text-rose-300">{intel.weakness}</strong></div>
+                </div>
+              )}
+
+              {meta?.recentPerformances?.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Recent Match Form
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {meta.recentPerformances.slice(-5).map((rp: any, idx: number) => (
+                      <span key={idx} className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-[11px] text-slate-200 tabular-nums">
+                        {rp.runs}({rp.balls}) • {rp.wickets}W ({rp.formDelta >= 0 ? `+${rp.formDelta}` : rp.formDelta})
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </Layout>
   );
 }

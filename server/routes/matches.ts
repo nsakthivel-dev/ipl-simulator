@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { eq, asc, and, inArray } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
-import { matches, deliveries, leagueParticipants, fixtures, leagues, playingXis, players } from '../db/schema.js';
+import { matches, deliveries, leagueParticipants, fixtures, leagues, playingXis, players, squads, squadPlayers } from '../db/schema.js';
 import { requireAuth } from '../middleware/auth.js';
 import {
   confirmTossDecision,
@@ -130,15 +130,62 @@ matchesRouter.get('/:fixtureId', requireAuth, async (req, res) => {
 
     const playerMeta: Record<string, { role?: string; portraitUrl?: string | null; name?: string }> = {};
     const playerPortraits: Record<string, string> = {};
+    const playerLiveMeta: Record<
+      string,
+      {
+        id: string;
+        externalPlayerId: string | null;
+        name: string;
+        role: string;
+        ovr: number;
+        portraitUrl: string | null;
+        form: number;
+        formTrend: 'rising' | 'stable' | 'declining';
+        recentPerformances: any[];
+      }
+    > = {};
     const idList = Array.from(playerIdsSet);
     if (idList.length > 0) {
       const pRows = await db
-        .select({ id: players.id, name: players.name, role: players.role, portraitUrl: players.portraitUrl })
+        .select({
+          id: players.id,
+          externalPlayerId: players.externalPlayerId,
+          name: players.name,
+          role: players.role,
+          overallRating: players.overallRating,
+          portraitUrl: players.portraitUrl,
+        })
         .from(players)
         .where(inArray(players.id, idList));
+
+      const spRows = await db
+        .select({
+          playerId: squadPlayers.playerId,
+          form: squadPlayers.form,
+          formTrend: squadPlayers.formTrend,
+          recentPerformances: squadPlayers.recentPerformances,
+        })
+        .from(squadPlayers)
+        .innerJoin(squads, eq(squadPlayers.squadId, squads.id))
+        .where(and(eq(squads.leagueId, state.leagueId), inArray(squadPlayers.playerId, idList)));
+
+      const spByPid = new Map(spRows.map((r) => [r.playerId, r]));
+
       for (const pr of pRows) {
         playerMeta[pr.id] = { role: pr.role, portraitUrl: pr.portraitUrl, name: pr.name };
         if (pr.portraitUrl) playerPortraits[pr.id] = pr.portraitUrl;
+        const sp = spByPid.get(pr.id);
+        playerLiveMeta[pr.id] = {
+          id: pr.id,
+          externalPlayerId: pr.externalPlayerId,
+          name: pr.name,
+          role: pr.role,
+          ovr: pr.overallRating,
+          portraitUrl: pr.portraitUrl,
+          form: sp?.form ?? 70,
+          formTrend: (sp?.formTrend as 'rising' | 'stable' | 'declining') ?? 'stable',
+          recentPerformances: Array.isArray(sp?.recentPerformances) ? sp!.recentPerformances : [],
+        };
       }
     }
 
@@ -166,6 +213,7 @@ matchesRouter.get('/:fixtureId', requireAuth, async (req, res) => {
       match: state,
       deliveries: allDeliveries,
       playerPortraits,
+      playerLiveMeta,
       recommendation,
     });
   } catch (err: any) {

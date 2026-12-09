@@ -636,7 +636,11 @@ leaguesRouter.post('/:leagueId/fixtures/:fixtureId/simulate', requireAuth, async
     const resMatch = await simulateSingleAIFixture(leagueId, fixtureId, idempotencyKey);
     const io = req.app.get('io');
     if (io) io.to(`league:${leagueId}`).emit('league:updated', { leagueId });
-    res.json({ ok: true, match: resMatch.state });
+    res.json({
+      ok: true,
+      match: resMatch.state,
+      appliedTraining: (resMatch as any).appliedTraining || [],
+    });
   } catch (err: any) {
     res.status(err.status || 400).json({ error: err.message });
   }
