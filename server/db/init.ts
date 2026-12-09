@@ -203,8 +203,12 @@ CREATE TABLE IF NOT EXISTS training_sessions (
   fixture_id TEXT NOT NULL REFERENCES fixtures(id) ON DELETE CASCADE,
   franchise_id TEXT NOT NULL REFERENCES franchises(id),
   selections JSONB NOT NULL,
+  status TEXT NOT NULL DEFAULT 'CONFIRMED',
+  completed_at TIMESTAMP,
   created_at TIMESTAMP DEFAULT NOW() NOT NULL
 );
+ALTER TABLE training_sessions ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'CONFIRMED';
+ALTER TABLE training_sessions ADD COLUMN IF NOT EXISTS completed_at TIMESTAMP;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_training_session_fixture_franchise ON training_sessions(fixture_id, franchise_id);
 ALTER TABLE fixtures ADD COLUMN IF NOT EXISTS round_number INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE fixtures ADD COLUMN IF NOT EXISTS home_control_type TEXT NOT NULL DEFAULT 'AI';

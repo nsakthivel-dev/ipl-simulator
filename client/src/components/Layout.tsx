@@ -16,6 +16,7 @@ import {
   X,
   Shield,
   Award,
+  Dumbbell,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { FRANCHISE_BY_ID } from '@shared/franchises';
@@ -49,6 +50,7 @@ export function Layout({ children, leagueId, franchiseId }: LayoutProps) {
         { to: `/league/${leagueId}/squad`, label: 'Squad', icon: Users },
         { to: `/league/${leagueId}/xi`, label: 'Playing XI', icon: ClipboardList },
         { to: `/league/${leagueId}/fixtures`, label: 'Fixtures', icon: CalendarDays },
+        { to: `/league/${leagueId}/training`, label: 'Training Centre', icon: Dumbbell },
         { to: `/league/${leagueId}/points`, label: 'Points Table', icon: Trophy },
         { to: `/league/${leagueId}/stats`, label: 'Tournament Stats', icon: BarChart3 },
         { to: `/league/${leagueId}/player-stats`, label: 'Player Stats', icon: Users },

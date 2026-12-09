@@ -17,7 +17,6 @@ import {
 import { Layout } from '../components/Layout';
 import { TeamLogo, PlayerAvatar } from '../components/AssetImages';
 import { CricketField2D } from '../components/CricketField2D';
-import { TrainingCentrePanel } from '../components/TrainingCentrePanel';
 import { apiFetch } from '../lib/api';
 import { FRANCHISE_BY_ID, type PitchType } from '@shared/franchises';
 import { ASSET_MANIFEST } from '@shared/assetManifest';
@@ -442,19 +441,6 @@ export function MatchPrepPage() {
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>{error || xiErrors[0]}</span>
           </div>
-        )}
-
-        {/* 1B. Pre-Match Training Centre (Max 4 Batters + 4 Bowlers) */}
-        {leagueId && fixtureId && mySquad.length > 0 && (
-          <TrainingCentrePanel
-            leagueId={leagueId}
-            fixtureId={fixtureId}
-            squad={mySquad}
-            onTrainingConfirmed={async () => {
-              const updatedPrep = await apiFetch<any>(`/api/leagues/${leagueId}/fixtures/${fixtureId}/prep`).catch(() => null);
-              if (updatedPrep) setPrep(updatedPrep);
-            }}
-          />
         )}
 
         {/* 2. Playing XI Management */}

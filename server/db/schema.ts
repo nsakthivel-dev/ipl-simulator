@@ -236,8 +236,26 @@ export const trainingSessions = pgTable(
     fixtureId: text('fixture_id').notNull().references(() => fixtures.id, { onDelete: 'cascade' }),
     franchiseId: text('franchise_id').notNull().references(() => franchises.id),
     selections: jsonb('selections')
-      .$type<Array<{ playerId: string; category: 'batting' | 'bowling'; programme: string; formDelta: number; workloadAfter: number; effectiveness: number }>>()
+      .$type<
+        Array<{
+          playerId: string;
+          playerName?: string;
+          category: 'batting' | 'bowling';
+          programme: string;
+          programmeLabel?: string;
+          bonusSkill?: string;
+          previousForm?: number;
+          updatedForm?: number;
+          formDelta: number;
+          workloadBefore?: number;
+          workloadAfter: number;
+          effectiveness: number;
+          resultLabel?: string;
+        }>
+      >()
       .notNull(),
+    status: text('status').notNull().default('CONFIRMED'), // 'CONFIRMED' | 'APPLIED'
+    completedAt: timestamp('completed_at'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [uniqueIndex('uq_training_session_fixture_franchise').on(table.fixtureId, table.franchiseId)]

@@ -40,6 +40,8 @@ import {
 import { enrichFixturesWithWaitingInfo } from '../services/fixtureEligibility.js';
 import {
   applyTrainingSession,
+  confirmHumanTrainingSession,
+  getTrainingCentreOverview,
   getTrainingSessionForFixture,
 } from '../services/trainingService.js';
 import {
@@ -459,6 +461,59 @@ leaguesRouter.post('/:leagueId/fixtures/:fixtureId/prep/pitch', requireAuth, asy
   }
   const updated = await db.select().from(matchConditions).where(eq(matchConditions.fixtureId, fx.id));
   res.json({ conditions: updated[0], pitchPermission: permission });
+});
+
+leaguesRouter.get('/:leagueId/training', requireAuth, async (req, res) => {
+  const leagueId = String(req.params.leagueId);
+  try {
+    const overview = await getTrainingCentreOverview({
+      leagueId,
+      userId: req.user!.id,
+    });
+    res.json(overview);
+  } catch (err: any) {
+    res.status(err.status || 400).json({ error: err.message || 'Failed to load Training Centre' });
+  }
+});
+
+leaguesRouter.post('/:leagueId/training/confirm', requireAuth, async (req, res) => {
+  const leagueId = String(req.params.leagueId);
+  const db = await getDb();
+  const myParts = await db
+    .select()
+    .from(leagueParticipants)
+    .where(and(eq(leagueParticipants.leagueId, leagueId), eq(leagueParticipants.userId, req.user!.id)));
+  const myFranchiseId = myParts[0]?.franchiseId;
+  if (!myFranchiseId) {
+    return res.status(403).json({ error: 'Not a manager in this league' });
+  }
+
+  const schema = z.object({
+    fixtureId: z.string().min(1),
+    selections: z.array(
+      z.object({
+        playerId: z.string().min(1),
+        category: z.enum(['batting', 'bowling']),
+        programme: z.string().min(1),
+      })
+    ),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid training confirmation payload' });
+  }
+
+  try {
+    const result = await confirmHumanTrainingSession({
+      leagueId,
+      fixtureId: parsed.data.fixtureId,
+      franchiseId: myFranchiseId,
+      selections: parsed.data.selections,
+    });
+    res.json(result);
+  } catch (err: any) {
+    res.status(err.status || 400).json({ error: err.message || 'Failed to confirm training session' });
+  }
 });
 
 leaguesRouter.get('/:leagueId/fixtures/:fixtureId/training', requireAuth, async (req, res) => {

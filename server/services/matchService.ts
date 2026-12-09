@@ -58,7 +58,10 @@ import {
   withLeagueSimulationLock,
 } from './fixtureEligibility.js';
 import { computePostMatchFormDelta } from '../../shared/formAndTraining.js';
-import { runAITrainingForFixture } from './trainingService.js';
+import {
+  commitPendingHumanTrainingSessions,
+  runAITrainingForFixture,
+} from './trainingService.js';
 
 async function buildTeamSetup(
   leagueId: string,
@@ -1331,6 +1334,7 @@ export async function simulateToUserNextMatch(
       await runAITrainingForFixture(leagueId, fx.id, fx.homeFranchiseId!);
       await runAITrainingForFixture(leagueId, fx.id, fx.awayFranchiseId!);
       const res = await stepMatch(fx.id, 'full');
+      await commitPendingHumanTrainingSessions(leagueId, fx.id);
       summary.push({
         fixtureId: fx.id,
         matchNumber: fx.matchNumber,
@@ -1386,6 +1390,7 @@ export async function simulateAllAvailableAIMatches(
       await runAITrainingForFixture(leagueId, nextEligibleAI.id, nextEligibleAI.homeFranchiseId!);
       await runAITrainingForFixture(leagueId, nextEligibleAI.id, nextEligibleAI.awayFranchiseId!);
       const res = await stepMatch(nextEligibleAI.id, 'full');
+      await commitPendingHumanTrainingSessions(leagueId, nextEligibleAI.id);
       summary.push({
         fixtureId: nextEligibleAI.id,
         matchNumber: nextEligibleAI.matchNumber,
@@ -1447,6 +1452,8 @@ export async function simulateSingleAIFixture(
 
     await runAITrainingForFixture(leagueId, fx.id, fx.homeFranchiseId);
     await runAITrainingForFixture(leagueId, fx.id, fx.awayFranchiseId);
-    return stepMatch(fixtureId, 'full');
+    const matchRes = await stepMatch(fixtureId, 'full');
+    const appliedTraining = await commitPendingHumanTrainingSessions(leagueId, fx.id);
+    return { ...matchRes, appliedTraining };
   });
 }

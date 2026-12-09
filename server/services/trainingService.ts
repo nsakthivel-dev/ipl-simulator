@@ -1,7 +1,15 @@
 import crypto from 'crypto';
-import { eq, and, asc } from 'drizzle-orm';
+import { eq, and, asc, desc } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
-import { squads, squadPlayers, players, trainingSessions, matchConditions } from '../db/schema.js';
+import {
+  squads,
+  squadPlayers,
+  players,
+  trainingSessions,
+  matchConditions,
+  leagueParticipants,
+  fixtures,
+} from '../db/schema.js';
 import {
   ALL_TRAINING_PROGRAMMES,
   BATTING_PROGRAMMES,
@@ -13,6 +21,8 @@ import {
   type TrainingCategory,
 } from '../../shared/formAndTraining.js';
 import { getPlayerIntelligence } from '../../shared/playerIntelligence.js';
+import { enrichFixturesWithWaitingInfo, normalizeStatus } from './fixtureEligibility.js';
+import { getSquadPlayersForFranchise } from './leagueService.js';
 
 export interface TrainingSelectionInput {
   playerId: string;
@@ -20,38 +30,12 @@ export interface TrainingSelectionInput {
   programme: string;
 }
 
-export async function getTrainingSessionForFixture(params: {
-  leagueId: string;
-  fixtureId: string;
-  franchiseId: string;
-}) {
-  const db = await getDb();
-  const existing = await db
-    .select()
-    .from(trainingSessions)
-    .where(
-      and(
-        eq(trainingSessions.fixtureId, params.fixtureId),
-        eq(trainingSessions.franchiseId, params.franchiseId)
-      )
-    );
-  return existing[0] || null;
-}
-
-export async function applyTrainingSession(params: {
-  leagueId: string;
-  fixtureId: string;
-  franchiseId: string;
-  selections: TrainingSelectionInput[];
-}) {
-  const db = await getDb();
-
-  // 1. Validate unique players & 4/4 category limits
+function validateSelections(selections: TrainingSelectionInput[]) {
   const seenPlayers = new Set<string>();
   let batCount = 0;
   let bowlCount = 0;
 
-  for (const sel of params.selections) {
+  for (const sel of selections) {
     if (seenPlayers.has(sel.playerId)) {
       throw new Error('Duplicate player selection is not allowed in a training session.');
     }
@@ -74,6 +58,347 @@ export async function applyTrainingSession(params: {
   if (bowlCount > MAX_TRAINING_BOWLERS) {
     throw new Error(`You can select at most ${MAX_TRAINING_BOWLERS} bowlers for training.`);
   }
+}
+
+function getResultLabel(formDelta: number): string {
+  if (formDelta >= 3) return 'Improved';
+  if (formDelta > 0) return 'Slight Improvement';
+  if (formDelta < 0) return 'Workload Fatigue';
+  return 'Maintained';
+}
+
+export async function getTrainingSessionForFixture(params: {
+  leagueId: string;
+  fixtureId: string;
+  franchiseId: string;
+}) {
+  const db = await getDb();
+  const existing = await db
+    .select()
+    .from(trainingSessions)
+    .where(
+      and(
+        eq(trainingSessions.fixtureId, params.fixtureId),
+        eq(trainingSessions.franchiseId, params.franchiseId)
+      )
+    );
+  return existing[0] || null;
+}
+
+export async function getTrainingCentreOverview(params: { leagueId: string; userId: string }) {
+  const db = await getDb();
+  const myParts = await db
+    .select()
+    .from(leagueParticipants)
+    .where(
+      and(eq(leagueParticipants.leagueId, params.leagueId), eq(leagueParticipants.userId, params.userId))
+    );
+  const myFranchiseId = myParts[0]?.franchiseId;
+  if (!myFranchiseId) {
+    const err = new Error('Not a manager in this league');
+    (err as any).status = 403;
+    throw err;
+  }
+
+  const allFixtures = await enrichFixturesWithWaitingInfo(params.leagueId);
+  const nextFixture = allFixtures.find((f) => f.isNextFixture) || null;
+  const { players: squad } = await getSquadPlayersForFranchise(params.leagueId, myFranchiseId);
+
+  const currentSession = nextFixture
+    ? await getTrainingSessionForFixture({
+        leagueId: params.leagueId,
+        fixtureId: nextFixture.id,
+        franchiseId: myFranchiseId,
+      })
+    : null;
+
+  const appliedSessions = await db
+    .select()
+    .from(trainingSessions)
+    .where(
+      and(
+        eq(trainingSessions.leagueId, params.leagueId),
+        eq(trainingSessions.franchiseId, myFranchiseId),
+        eq(trainingSessions.status, 'APPLIED')
+      )
+    )
+    .orderBy(desc(trainingSessions.completedAt));
+
+  let available = false;
+  let reason = 'Season Completed — No Upcoming Fixtures';
+  if (nextFixture) {
+    if (nextFixture.isAiOnly) {
+      available = true;
+      reason = 'AI Matchday — Training Available';
+    } else {
+      available = false;
+      reason = 'Match Day — Training Unavailable';
+    }
+  }
+
+  return {
+    available,
+    reason,
+    myFranchiseId,
+    nextFixture,
+    currentSession,
+    lastCompletedSession: appliedSessions[0] || null,
+    squad,
+    maxBatters: MAX_TRAINING_BATTERS,
+    maxBowlers: MAX_TRAINING_BOWLERS,
+    battingProgrammes: BATTING_PROGRAMMES,
+    bowlingProgrammes: BOWLING_PROGRAMMES,
+  };
+}
+
+/**
+ * Step 3 of AI-matchday training workflow:
+ * Validates and confirms the human franchise's training selections for the upcoming AI matchday
+ * WITHOUT applying form/skill effects yet. Effects are committed once the AI match simulates.
+ */
+export async function confirmHumanTrainingSession(params: {
+  leagueId: string;
+  fixtureId: string;
+  franchiseId: string;
+  selections: TrainingSelectionInput[];
+}) {
+  validateSelections(params.selections);
+  const allFixtures = await enrichFixturesWithWaitingInfo(params.leagueId);
+  const fx = allFixtures.find((f) => f.id === params.fixtureId);
+  if (!fx) {
+    const err = new Error('Fixture not found in this league');
+    (err as any).status = 404;
+    throw err;
+  }
+  if (!fx.isNextFixture) {
+    const err = new Error('Training is only available for the current active matchday.');
+    (err as any).status = 409;
+    throw err;
+  }
+  if (!fx.isAiOnly) {
+    const err = new Error('Match Day — Training Unavailable. Training is only permitted on AI-only matchdays.');
+    (err as any).status = 403;
+    throw err;
+  }
+
+  const db = await getDb();
+  return db.transaction(async (tx) => {
+    const existing = await tx
+      .select()
+      .from(trainingSessions)
+      .where(
+        and(
+          eq(trainingSessions.fixtureId, params.fixtureId),
+          eq(trainingSessions.franchiseId, params.franchiseId)
+        )
+      );
+    if (existing[0]) {
+      return { ok: true, idempotent: true, session: existing[0] };
+    }
+
+    const [sq] = await tx
+      .select()
+      .from(squads)
+      .where(and(eq(squads.leagueId, params.leagueId), eq(squads.franchiseId, params.franchiseId)));
+    if (!sq) throw new Error('Squad not found for franchise');
+
+    const rows = await tx
+      .select({ sp: squadPlayers, p: players })
+      .from(squadPlayers)
+      .innerJoin(players, eq(squadPlayers.playerId, players.id))
+      .where(eq(squadPlayers.squadId, sq.id));
+    const byPlayerId = new Map(rows.map((r) => [r.p.id, r]));
+
+    const pendingSelections = params.selections.map((sel) => {
+      const row = byPlayerId.get(sel.playerId);
+      if (!row) throw new Error(`Player ${sel.playerId} does not belong to this franchise squad.`);
+      const preview = computeTrainingOutcome({
+        playerId: row.p.id,
+        externalPlayerId: row.p.externalPlayerId,
+        currentForm: row.sp.form,
+        currentWorkload: row.sp.workload ?? 0,
+        category: sel.category,
+        programmeId: sel.programme,
+      });
+      return {
+        playerId: row.p.id,
+        playerName: row.p.name,
+        category: sel.category,
+        programme: preview.programme.id,
+        programmeLabel: preview.programme.label,
+        bonusSkill: preview.programme.bonusSkill,
+        previousForm: row.sp.form,
+        updatedForm: preview.newForm,
+        formDelta: preview.formDelta,
+        workloadBefore: row.sp.workload ?? 0,
+        workloadAfter: preview.newWorkload,
+        effectiveness: preview.effectiveness,
+        resultLabel: getResultLabel(preview.formDelta),
+      };
+    });
+
+    const sessionId = `trn_${crypto.randomUUID()}`;
+    const [inserted] = await tx
+      .insert(trainingSessions)
+      .values({
+        id: sessionId,
+        leagueId: params.leagueId,
+        fixtureId: params.fixtureId,
+        franchiseId: params.franchiseId,
+        selections: pendingSelections,
+        status: 'CONFIRMED',
+      })
+      .returning();
+
+    return { ok: true, idempotent: false, session: inserted };
+  });
+}
+
+/**
+ * Step 5 of AI-matchday training workflow:
+ * Called strictly after the AI match simulation succeeds, atomically applying confirmed
+ * training effects to the user's squad and marking the session APPLIED.
+ */
+export async function commitPendingHumanTrainingSessions(
+  leagueId: string,
+  completedAiFixtureId: string
+) {
+  const db = await getDb();
+  const pending = await db
+    .select()
+    .from(trainingSessions)
+    .where(
+      and(
+        eq(trainingSessions.leagueId, leagueId),
+        eq(trainingSessions.fixtureId, completedAiFixtureId),
+        eq(trainingSessions.status, 'CONFIRMED')
+      )
+    );
+  if (pending.length === 0) return [];
+
+  const allFx = await db
+    .select()
+    .from(fixtures)
+    .where(eq(fixtures.leagueId, leagueId))
+    .orderBy(asc(fixtures.matchNumber));
+
+  const appliedResults: any[] = [];
+
+  for (const sess of pending) {
+    const nextMatchForTeam = allFx.find(
+      (f) =>
+        normalizeStatus(f.status) !== 'COMPLETED' &&
+        (f.homeFranchiseId === sess.franchiseId || f.awayFranchiseId === sess.franchiseId)
+    );
+    const targetFixtureId = nextMatchForTeam?.id || completedAiFixtureId;
+
+    const updatedSession = await db.transaction(async (tx) => {
+      const [fresh] = await tx
+        .select()
+        .from(trainingSessions)
+        .where(eq(trainingSessions.id, sess.id));
+      if (!fresh || fresh.status === 'APPLIED') return fresh || null;
+
+      const [sq] = await tx
+        .select()
+        .from(squads)
+        .where(and(eq(squads.leagueId, leagueId), eq(squads.franchiseId, sess.franchiseId)));
+      if (!sq) return null;
+
+      const rows = await tx
+        .select({ sp: squadPlayers, p: players })
+        .from(squadPlayers)
+        .innerJoin(players, eq(squadPlayers.playerId, players.id))
+        .where(eq(squadPlayers.squadId, sq.id));
+
+      const selectionMap = new Map(fresh.selections.map((s) => [s.playerId, s]));
+      const finalSelections: typeof fresh.selections = [];
+
+      for (const { sp, p } of rows) {
+        const sel = selectionMap.get(p.id);
+        if (sel) {
+          const outcome = computeTrainingOutcome({
+            playerId: p.id,
+            externalPlayerId: p.externalPlayerId,
+            currentForm: sp.form,
+            currentWorkload: sp.workload ?? 0,
+            category: sel.category,
+            programmeId: sel.programme,
+          });
+          const trend =
+            outcome.formDelta >= 2 ? 'rising' : outcome.formDelta <= -2 ? 'declining' : 'stable';
+
+          await tx
+            .update(squadPlayers)
+            .set({
+              previousForm: sp.form,
+              form: outcome.newForm,
+              formTrend: trend,
+              workload: outcome.newWorkload,
+              trainingFocus: {
+                fixtureId: targetFixtureId,
+                category: sel.category,
+                programme: outcome.programme.id,
+                programmeLabel: outcome.programme.label,
+                bonusSkill: outcome.programme.bonusSkill,
+                effectiveness: outcome.effectiveness,
+              },
+            })
+            .where(eq(squadPlayers.id, sp.id));
+
+          finalSelections.push({
+            playerId: p.id,
+            playerName: p.name,
+            category: sel.category,
+            programme: outcome.programme.id,
+            programmeLabel: outcome.programme.label,
+            bonusSkill: outcome.programme.bonusSkill,
+            previousForm: sp.form,
+            updatedForm: outcome.newForm,
+            formDelta: outcome.formDelta,
+            workloadBefore: sp.workload ?? 0,
+            workloadAfter: outcome.newWorkload,
+            effectiveness: outcome.effectiveness,
+            resultLabel: getResultLabel(outcome.formDelta),
+          });
+        } else {
+          const recoveredWorkload = Math.max(0, (sp.workload ?? 0) - 12);
+          if (recoveredWorkload !== (sp.workload ?? 0)) {
+            await tx
+              .update(squadPlayers)
+              .set({ workload: recoveredWorkload })
+              .where(eq(squadPlayers.id, sp.id));
+          }
+        }
+      }
+
+      const [saved] = await tx
+        .update(trainingSessions)
+        .set({
+          selections: finalSelections,
+          status: 'APPLIED',
+          completedAt: new Date(),
+        })
+        .where(eq(trainingSessions.id, fresh.id))
+        .returning();
+
+      return saved;
+    });
+
+    if (updatedSession) appliedResults.push(updatedSession);
+  }
+
+  return appliedResults;
+}
+
+export async function applyTrainingSession(params: {
+  leagueId: string;
+  fixtureId: string;
+  franchiseId: string;
+  selections: TrainingSelectionInput[];
+}) {
+  validateSelections(params.selections);
+  const db = await getDb();
 
   return db.transaction(async (tx) => {
     const existing = await tx
@@ -112,11 +437,18 @@ export async function applyTrainingSession(params: {
     const selectionMap = new Map(params.selections.map((s) => [s.playerId, s]));
     const recordedSelections: Array<{
       playerId: string;
+      playerName: string;
       category: TrainingCategory;
       programme: string;
+      programmeLabel: string;
+      bonusSkill: string;
+      previousForm: number;
+      updatedForm: number;
       formDelta: number;
+      workloadBefore: number;
       workloadAfter: number;
       effectiveness: number;
+      resultLabel: string;
     }> = [];
 
     for (const { sp, p } of rows) {
@@ -154,14 +486,20 @@ export async function applyTrainingSession(params: {
 
         recordedSelections.push({
           playerId: p.id,
+          playerName: p.name,
           category: sel.category,
           programme: outcome.programme.id,
+          programmeLabel: outcome.programme.label,
+          bonusSkill: outcome.programme.bonusSkill,
+          previousForm: sp.form,
+          updatedForm: outcome.newForm,
           formDelta: outcome.formDelta,
+          workloadBefore: sp.workload ?? 0,
           workloadAfter: outcome.newWorkload,
           effectiveness: outcome.effectiveness,
+          resultLabel: getResultLabel(outcome.formDelta),
         });
       } else {
-        // Natural workload recovery for unselected players
         const recoveredWorkload = Math.max(0, (sp.workload ?? 0) - 12);
         if (recoveredWorkload !== (sp.workload ?? 0) || sp.trainingFocus) {
           await tx
@@ -184,6 +522,8 @@ export async function applyTrainingSession(params: {
         fixtureId: params.fixtureId,
         franchiseId: params.franchiseId,
         selections: recordedSelections,
+        status: 'APPLIED',
+        completedAt: new Date(),
       })
       .returning();
 
