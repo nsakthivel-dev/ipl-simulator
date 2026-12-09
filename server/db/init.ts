@@ -488,6 +488,14 @@ CREATE TABLE IF NOT EXISTS auction_squad_imports (
   original_source_data JSONB NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_auc_sq_imp_player ON auction_squad_imports(integration_id, franchise_id, player_id);
+
+CREATE TABLE IF NOT EXISTS app_assets (
+  path TEXT PRIMARY KEY,
+  content_type TEXT NOT NULL,
+  data BYTEA NOT NULL,
+  byte_size INTEGER NOT NULL,
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
 `;
 
 export async function initializeDatabase(): Promise<void> {

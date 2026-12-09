@@ -5,6 +5,7 @@ import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
 import path from 'path';
 import fs from 'fs';
+import { getDb, getPgPool } from './db/index.js';
 import { attachUser } from './middleware/auth.js';
 import { authRouter } from './routes/auth.js';
 import { leaguesRouter } from './routes/leagues.js';
@@ -40,6 +41,31 @@ export function createApp() {
   app.use('/api/leagues', leaguesRouter);
   app.use('/api/matches', matchesRouter);
   app.use('/api/auction', auctionRouter);
+
+  // Serve assets from PostgreSQL app_assets table when DATABASE_URL is active, falling back to public/assets
+  app.get('/assets/*', async (req, res, next) => {
+    try {
+      if (process.env.DATABASE_URL && process.env.USE_PGLITE !== 'true') {
+        await getDb();
+        const pool = getPgPool();
+        if (pool) {
+          const result = await pool.query<{ content_type: string; data: Buffer }>(
+            'SELECT content_type, data FROM app_assets WHERE path = $1 LIMIT 1',
+            [req.path]
+          );
+          if (result.rows[0]) {
+            res.setHeader('Content-Type', result.rows[0].content_type);
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            res.send(result.rows[0].data);
+            return;
+          }
+        }
+      }
+    } catch {
+      // Fall through to static file serving on disk
+    }
+    next();
+  });
 
   // Serve public assets
   const publicDir = path.resolve(process.cwd(), 'public');

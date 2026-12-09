@@ -10,6 +10,10 @@ let dbInstance: AppDatabase | null = null;
 let pgliteClient: any | null = null;
 let pgPool: pg.Pool | null = null;
 
+export function getPgPool(): pg.Pool | null {
+  return pgPool;
+}
+
 export async function getDb(): Promise<AppDatabase> {
   if (dbInstance) return dbInstance;
 
