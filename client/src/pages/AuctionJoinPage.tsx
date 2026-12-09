@@ -36,14 +36,18 @@ export function AuctionJoinPage() {
     setClaiming(true);
     setError('');
     try {
-      const res = await apiFetch<{ leagueId: string }>('/api/auction/claim-invite', {
+      const res = await apiFetch<{ leagueId: string; leagueMode?: string }>('/api/auction/claim-invite', {
         method: 'POST',
         body: JSON.stringify({
           inviteToken,
           displayName: overrideName?.trim() || undefined,
         }),
       });
-      navigate(`/multiplayer?leagueId=${res.leagueId}`, { replace: true });
+      if (res.leagueMode === 'single_player') {
+        navigate(`/league/${res.leagueId}/franchise`, { replace: true });
+      } else {
+        navigate(`/multiplayer?leagueId=${res.leagueId}`, { replace: true });
+      }
     } catch (err: any) {
       setError(err.message || 'Unable to join league');
       setClaiming(false);
@@ -198,7 +202,11 @@ export function AuctionJoinPage() {
                     className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2"
                   >
                     <Gamepad2 className="w-4 h-4" />
-                    <span>Enter Private League Lobby</span>
+                    <span>
+                      {league?.mode === 'single_player'
+                        ? 'Enter Imported League'
+                        : 'Enter Private League Lobby'}
+                    </span>
                   </button>
                 )}
               </div>

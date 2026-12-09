@@ -189,4 +189,99 @@ describe('Auction-to-Cricket-Game Bridge Integration', () => {
       .set('Authorization', `Bearer ${hostToken}`);
     expect(startRes.status).toBe(200);
   });
+
+  it('imports a completed Solo Auction with all 10 squads (non-CHE human + 9 AI) as an active single_player league', async () => {
+    const snapshotId = 'solo-solo_1796815790010_deltest';
+    const rotated = [...FRANCHISES.slice(1), FRANCHISES[0]];
+    const franchisesPayload = FRANCHISES.map((f, fIdx) => {
+      // Assign another franchise's roster slice so we prove AI squads do NOT revert to default rosters
+      const sourceFranchise = rotated[fIdx];
+      const fPlayers = SEED_ROSTER.filter((p) => p.defaultFranchiseId === sourceFranchise.id).slice(0, 15);
+      return {
+        franchiseCode: f.code,
+        name: f.name,
+        purseTotalCr: 120,
+        purseSpentCr: 92,
+        purseRemainingCr: 28,
+        squadSize: fPlayers.length,
+        overseasCount: fPlayers.filter((p) => p.isOverseas).length,
+        players: fPlayers.map((p, idx) => ({
+          id: p.externalPlayerId,
+          name: p.name,
+          role: p.role,
+          nationality: p.nationality,
+          isOverseas: p.isOverseas,
+          priceCr: idx < 3 ? 12 : 3.5,
+          purchaseType: idx < 3 ? ('RETAINED' as const) : ('PURCHASED' as const),
+          battingHand: p.battingHand,
+          bowlingStyle: p.bowlingStyle,
+          age: p.age,
+          photoPath: p.portraitUrl,
+        })),
+      };
+    });
+
+    const soloBody = {
+      auctionRoomId: snapshotId,
+      auctionResultId: snapshotId,
+      snapshotId,
+      roomCode: 'DELTST',
+      seasonName: 'TATA IPL 2027',
+      leagueName: 'IPL 2027 — Auction League',
+      auctionMode: 'solo' as const,
+      selectedHumanFranchise: 'DEL',
+      dataVersion: '2.0',
+      hostUserId: 'solo-user',
+      participants: [
+        { auctionUserId: 'solo-user', displayName: 'Delhi Skipper', franchiseCode: 'DEL', isHost: true },
+      ],
+      bots: FRANCHISES.filter((f) => f.code !== 'DEL').map((f) => ({ franchiseCode: f.code })),
+      franchises: franchisesPayload,
+    };
+
+    const res1 = await request(app)
+      .post('/api/auction/launch-league')
+      .set('x-auction-api-key', apiKey)
+      .send(soloBody);
+    expect(res1.status).toBe(201);
+    expect(res1.body.ok).toBe(true);
+    expect(res1.body.leagueMode).toBe('single_player');
+    expect(res1.body.leagueName).toBe('IPL 2027 — Auction League');
+    expect(res1.body.participantInvites).toHaveLength(1);
+    expect(res1.body.participantInvites[0].franchiseCode).toBe('DEL');
+
+    // Duplicate snapshot import must be idempotent
+    const res2 = await request(app)
+      .post('/api/auction/launch-league')
+      .set('x-auction-api-key', apiKey)
+      .send(soloBody);
+    expect(res2.status).toBe(200);
+    expect(res2.body.idempotent).toBe(true);
+    expect(res2.body.leagueId).toBe(res1.body.leagueId);
+
+    const soloReg = await request(app).post('/api/auth/register').send({
+      email: 'solo_del@test.local',
+      username: 'solo_del_mgr',
+      displayName: 'Delhi Skipper',
+      password: 'Password123!',
+    });
+    const soloToken = soloReg.body.token;
+
+    const claimRes = await request(app)
+      .post('/api/auction/claim-invite')
+      .set('Authorization', `Bearer ${soloToken}`)
+      .send({ inviteToken: res1.body.participantInvites[0].inviteToken });
+    expect(claimRes.status).toBe(200);
+    expect(claimRes.body.leagueMode).toBe('single_player');
+    expect(claimRes.body.franchiseCode).toBe('DEL');
+
+    // Verify AI team (e.g. CHE) actually has its imported rotated squad, NOT its default squad
+    const cheSquadRes = await request(app)
+      .get(`/api/leagues/${res1.body.leagueId}/squad/franchise-che`)
+      .set('Authorization', `Bearer ${soloToken}`);
+    expect(cheSquadRes.status).toBe(200);
+    expect(cheSquadRes.body.players).toHaveLength(15);
+    const expectedCheFirstPlayer = franchisesPayload.find((f) => f.franchiseCode === 'CHE')!.players[0].name;
+    expect(cheSquadRes.body.players.some((p: any) => p.name === expectedCheFirstPlayer)).toBe(true);
+  });
 });

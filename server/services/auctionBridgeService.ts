@@ -40,8 +40,13 @@ const BRIDGE_SYSTEM_USER_ID = 'usr_auction_bridge';
 const launchPayloadSchema = z.object({
   auctionRoomId: z.string().min(3).max(120),
   auctionResultId: z.string().min(3).max(120),
+  snapshotId: z.string().min(3).max(120).optional(),
   roomCode: z.string().min(2).max(20),
   seasonName: z.string().min(2).max(80).default('TATA IPL 2027'),
+  leagueName: z.string().min(2).max(120).optional(),
+  auctionMode: z.enum(['solo', 'multiplayer']).optional(),
+  completedAt: z.string().optional(),
+  selectedHumanFranchise: z.string().optional(),
   dataVersion: z.string().default('1.0'),
   hostUserId: z.string().min(1),
   participants: z.array(
@@ -71,6 +76,7 @@ const launchPayloadSchema = z.object({
           id: z.string().min(1),
           name: z.string().min(1),
           role: z.string().default('Batter'),
+          secondaryRole: z.string().nullable().optional(),
           nationality: z.string().default('India'),
           isOverseas: z.boolean().default(false),
           priceCr: z.number().min(0),
@@ -79,6 +85,10 @@ const launchPayloadSchema = z.object({
           bowlingStyle: z.string().nullable().optional(),
           age: z.number().int().min(15).max(55).nullable().optional(),
           photoPath: z.string().nullable().optional(),
+          ovr: z.number().min(1).max(100).nullable().optional(),
+          primaryTrait: z.string().nullable().optional(),
+          secondaryTrait: z.string().nullable().optional(),
+          weakness: z.string().nullable().optional(),
           originalSourceData: z.record(z.unknown()).optional(),
         })
       ),
@@ -208,10 +218,12 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
       .where(eq(auctionParticipantMappings.integrationId, existing.id));
 
     return {
-      ok: true,
+      ok: true as const,
       idempotent: true,
       integrationId: existing.id,
       leagueId: existing.cricketLeagueId,
+      leagueMode: leagueRow?.mode || 'multiplayer_live',
+      leagueName: leagueRow?.name || '',
       roomCode: leagueRow?.roomCode || '',
       missingPlayerReport: existing.missingPlayerReport,
       participantInvites: mappings.map((m) => ({
@@ -232,6 +244,22 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
       throw new Error(`Missing franchise squad in auction export: ${f.code}`);
     }
   }
+
+  const isSolo =
+    payload.auctionMode === 'solo' ||
+    (payload.participants.length === 1 &&
+      payload.bots.length === 9 &&
+      (payload.auctionRoomId.startsWith('solo-') || payload.auctionRoomId.startsWith('solo_')));
+
+  if (isSolo && (payload.participants.length !== 1 || payload.bots.length !== 9)) {
+    throw new Error('Solo auction import must contain exactly 1 human franchise and 9 AI franchises');
+  }
+
+  const leagueMode = isSolo ? 'single_player' : 'multiplayer_live';
+  const leagueStatus = isSolo ? 'active' : 'lobby';
+  const leagueName =
+    payload.leagueName ||
+    (isSolo ? `IPL 2027 — Auction League (${payload.roomCode})` : `IPL ${payload.roomCode} Auction Season`);
 
   await ensureBridgeSystemUser();
 
@@ -264,10 +292,10 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
 
     await tx.insert(leagues).values({
       id: leagueId,
-      name: `IPL ${payload.roomCode} Auction Season`,
+      name: leagueName,
       seasonName: payload.seasonName || 'TATA IPL 2027',
-      mode: 'multiplayer_live',
-      status: 'lobby',
+      mode: leagueMode,
+      status: leagueStatus,
       hostUserId: BRIDGE_SYSTEM_USER_ID,
       roomCode,
       rules,
@@ -646,6 +674,8 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
     idempotent: false,
     integrationId,
     leagueId,
+    leagueMode,
+    leagueName,
     roomCode,
     missingPlayerReport,
     participantInvites,
@@ -837,9 +867,12 @@ export async function claimAuctionInvite(params: {
 
   await syncLeagueFixturesControl(leagueId);
 
+  const [leagueRow] = await db.select().from(leagues).where(eq(leagues.id, leagueId));
+
   return {
     ok: true,
     leagueId,
+    leagueMode: leagueRow?.mode || 'multiplayer_live',
     franchiseId: mapping.franchiseId,
     franchiseCode: franchise.code,
     isHost: mapping.isHost,
