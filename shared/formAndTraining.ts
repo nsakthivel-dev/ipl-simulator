@@ -4,6 +4,33 @@ import type { PlayerRole } from './types.js';
 export type FormStatusLabel = 'Excellent' | 'Good' | 'Average' | 'Poor' | 'Very Poor';
 export type FormTrend = 'rising' | 'stable' | 'declining';
 export type TrainingCategory = 'batting' | 'bowling';
+export type TrainingIntensity = 'light' | 'standard' | 'intensive';
+export type TrainingOutcomeTier = 'excellent' | 'improvement' | 'no_change' | 'setback';
+
+export interface TrainingHistoryEntry {
+  sessionId: string;
+  fixtureId: string;
+  timestamp: string;
+  category: TrainingCategory;
+  programme: string;
+  programmeLabel: string;
+  intensity: TrainingIntensity;
+  outcome: TrainingOutcomeTier;
+  bonusSkill: string;
+  previousValue: number;
+  newValue: number;
+  delta: number;
+  workloadAfter: number;
+  fitnessAfter: number;
+  message: string;
+}
+
+export const DEFAULT_TRAINING_PROBABILITIES: Record<TrainingOutcomeTier, number> = {
+  excellent: 0.1,
+  improvement: 0.35,
+  no_change: 0.4,
+  setback: 0.15,
+};
 
 export interface FormPerformanceEntry {
   fixtureId: string;
@@ -174,6 +201,237 @@ export function getPrimaryTrainingCategory(
   if (role === 'Fast Bowler' || role === 'Spin Bowler') return 'bowling';
   if (role === 'All-rounder') return bowlingRating > battingRating + 4 ? 'bowling' : 'batting';
   return 'batting';
+}
+
+export function computeAdjustedTrainingProbabilities(params: {
+  age: number;
+  currentSkill: number;
+  currentForm: number;
+  currentWorkload: number;
+  fitness: number;
+  intensity: TrainingIntensity;
+  hasSynergy: boolean;
+  targetsWeakness: boolean;
+}): Record<TrainingOutcomeTier, number> {
+  let pExc = DEFAULT_TRAINING_PROBABILITIES.excellent;
+  let pImp = DEFAULT_TRAINING_PROBABILITIES.improvement;
+  let pNo = DEFAULT_TRAINING_PROBABILITIES.no_change;
+  let pSet = DEFAULT_TRAINING_PROBABILITIES.setback;
+
+  // Intensity adjustments
+  if (params.intensity === 'light') {
+    pExc -= 0.04;
+    pImp -= 0.03;
+    pNo += 0.12;
+    pSet -= 0.05;
+  } else if (params.intensity === 'intensive') {
+    pExc += 0.05;
+    pImp += 0.04;
+    pNo -= 0.14;
+    pSet += 0.05;
+  }
+
+  // Age & potential curve
+  if (params.age <= 24) {
+    pExc += 0.02;
+    pImp += 0.05;
+    pNo -= 0.05;
+    pSet -= 0.02;
+  } else if (params.age >= 33) {
+    pExc -= 0.02;
+    pImp -= 0.04;
+    pNo += 0.03;
+    pSet += 0.03;
+  }
+
+  // Diminishing returns near skill ceiling (90+)
+  if (params.currentSkill >= 88) {
+    pExc -= 0.04;
+    pImp -= 0.08;
+    pNo += 0.12;
+  } else if (params.currentSkill <= 68) {
+    pImp += 0.06;
+    pNo -= 0.06;
+  }
+
+  // Trait & weakness compatibility
+  if (params.hasSynergy) {
+    pExc += 0.03;
+    pImp += 0.06;
+    pNo -= 0.07;
+    pSet -= 0.02;
+  }
+  if (params.targetsWeakness) {
+    pImp += 0.05;
+    pNo -= 0.05;
+  }
+
+  // Fatigue, workload & fitness
+  if (params.currentWorkload >= 80) {
+    pExc -= 0.05;
+    pImp -= 0.14;
+    pNo += 0.05;
+    pSet += 0.14;
+  } else if (params.currentWorkload >= 60) {
+    pImp -= 0.06;
+    pSet += 0.06;
+  }
+
+  if (params.fitness < 80) {
+    pImp -= 0.05;
+    pSet += 0.05;
+  }
+
+  // Form focus factor
+  if (params.currentForm >= 80) {
+    pExc += 0.01;
+    pImp += 0.02;
+    pNo -= 0.03;
+  } else if (params.currentForm < 45) {
+    pImp -= 0.04;
+    pSet += 0.04;
+  }
+
+  const raw = {
+    excellent: Math.max(0.02, pExc),
+    improvement: Math.max(0.08, pImp),
+    no_change: Math.max(0.15, pNo),
+    setback: Math.max(0.04, pSet),
+  };
+  const sum = raw.excellent + raw.improvement + raw.no_change + raw.setback;
+  return {
+    excellent: raw.excellent / sum,
+    improvement: raw.improvement / sum,
+    no_change: raw.no_change / sum,
+    setback: raw.setback / sum,
+  };
+}
+
+export function rollRealisticTrainingOutcome(params: {
+  playerId: string;
+  externalPlayerId?: string | null;
+  age?: number;
+  currentSkill: number;
+  currentForm: number;
+  currentWorkload: number;
+  fitness?: number;
+  category: TrainingCategory;
+  programmeId: string;
+  intensity?: TrainingIntensity;
+  randomFn?: () => number;
+}): {
+  outcome: TrainingOutcomeTier;
+  previousValue: number;
+  newValue: number;
+  delta: number;
+  workloadDelta: number;
+  newWorkload: number;
+  fitnessDelta: number;
+  newFitness: number;
+  effectiveness: number;
+  programme: TrainingProgrammeDef;
+  intensity: TrainingIntensity;
+  message: string;
+  probabilities: Record<TrainingOutcomeTier, number>;
+} {
+  const programme =
+    ALL_TRAINING_PROGRAMMES.find(
+      (p) => p.id === params.programmeId && p.category === params.category
+    ) ||
+    (params.category === 'batting' ? BATTING_PROGRAMMES[0] : BOWLING_PROGRAMMES[0]);
+
+  const intensity: TrainingIntensity = params.intensity || 'standard';
+  const intel =
+    getPlayerIntelligence(params.externalPlayerId) || getPlayerIntelligence(params.playerId);
+
+  const traits = intel ? [intel.primaryTrait, intel.secondaryTrait].filter(Boolean) : [];
+  const hasSynergy = traits.some((t) => programme.synergyTraits.includes(t));
+  const targetsWeakness = Boolean(
+    programme.targetWeakness &&
+      intel?.weakness &&
+      intel.weakness.toLowerCase().includes(programme.targetWeakness.toLowerCase())
+  );
+
+  const probabilities = computeAdjustedTrainingProbabilities({
+    age: params.age ?? 26,
+    currentSkill: params.currentSkill,
+    currentForm: params.currentForm,
+    currentWorkload: params.currentWorkload,
+    fitness: params.fitness ?? 95,
+    intensity,
+    hasSynergy,
+    targetsWeakness,
+  });
+
+  const r = Math.max(0, Math.min(0.999999, (params.randomFn || Math.random)()));
+  let outcome: TrainingOutcomeTier = 'no_change';
+  if (r < probabilities.excellent) {
+    outcome = 'excellent';
+  } else if (r < probabilities.excellent + probabilities.improvement) {
+    outcome = 'improvement';
+  } else if (r < probabilities.excellent + probabilities.improvement + probabilities.no_change) {
+    outcome = 'no_change';
+  } else {
+    outcome = 'setback';
+  }
+
+  const prevSkill = Math.max(30, Math.min(99, Math.round(params.currentSkill)));
+  let delta = 0;
+  let effectiveness = 1.0;
+  let extraWorkload = 0;
+  let fitnessDelta = 0;
+
+  if (outcome === 'excellent') {
+    delta = intensity === 'intensive' ? 3 : 2;
+    effectiveness = 1.35;
+  } else if (outcome === 'improvement') {
+    delta = 1;
+    effectiveness = 1.15;
+  } else if (outcome === 'no_change') {
+    delta = 0;
+    effectiveness = 1.0;
+  } else {
+    delta = -1;
+    effectiveness = 0.85;
+    extraWorkload = 6;
+    fitnessDelta = intensity === 'intensive' ? -2 : -1;
+  }
+
+  const newValue = Math.max(30, Math.min(99, prevSkill + delta));
+  const actualDelta = newValue - prevSkill;
+
+  const baseWorkload = intensity === 'light' ? 10 : intensity === 'intensive' ? 24 : 16;
+  const workloadDelta = baseWorkload + extraWorkload;
+  const newWorkload = Math.min(100, Math.max(0, Math.round(params.currentWorkload + workloadDelta)));
+  const newFitness = Math.max(60, Math.min(100, Math.round((params.fitness ?? 95) + fitnessDelta)));
+
+  const skillLabel = programme.label;
+  let message = '';
+  if (outcome === 'excellent') {
+    message = `Outstanding session! ${skillLabel} improved from ${prevSkill} to ${newValue}.`;
+  } else if (outcome === 'improvement') {
+    message = `Good progress! ${skillLabel} improved from ${prevSkill} to ${newValue}.`;
+  } else if (outcome === 'no_change') {
+    message = `Completed ${skillLabel}, but no measurable improvement was recorded.`;
+  } else {
+    message = `An inconsistent session. ${skillLabel} decreased slightly from ${prevSkill} to ${newValue}.`;
+  }
+
+  return {
+    outcome,
+    previousValue: prevSkill,
+    newValue,
+    delta: actualDelta,
+    workloadDelta,
+    newWorkload,
+    fitnessDelta,
+    newFitness,
+    effectiveness,
+    programme,
+    intensity,
+    message,
+    probabilities,
+  };
 }
 
 export function computeTrainingOutcome(params: {

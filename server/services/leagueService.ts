@@ -85,6 +85,7 @@ export async function getSquadPlayersForFranchise(
     workload: sp.workload ?? 0,
     recentPerformances: sp.recentPerformances ?? [],
     trainingFocus: sp.trainingFocus ?? null,
+    trainingHistory: sp.trainingHistory ?? [],
     confidence: sp.confidence,
     injuredUntilMatch: sp.injuredUntilMatch,
     injuryDescription: sp.injuryDescription,

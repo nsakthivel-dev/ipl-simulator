@@ -16,6 +16,8 @@ import {
   MAX_TRAINING_BOWLERS,
   getPrimaryTrainingCategory,
   type TrainingCategory,
+  type TrainingIntensity,
+  type TrainingOutcomeTier,
 } from '@shared/formAndTraining';
 import { FRANCHISE_BY_ID } from '@shared/franchises';
 import { getPlayerIntelligence } from '@shared/playerIntelligence';
@@ -33,7 +35,7 @@ export function TrainingCentrePage() {
   const [loading, setLoading] = useState(true);
   const [roleFilter, setRoleFilter] = useState<RoleFilter>('ALL');
   const [selections, setSelections] = useState<
-    Record<string, { category: TrainingCategory; programme: string }>
+    Record<string, { category: TrainingCategory; programme: string; intensity: TrainingIntensity }>
   >({});
   const [confirming, setConfirming] = useState(false);
   const [simulating, setSimulating] = useState(false);
@@ -98,7 +100,7 @@ export function TrainingCentrePage() {
       }
       const defaultProg =
         category === 'batting' ? BATTING_PROGRAMMES[0].id : BOWLING_PROGRAMMES[0].id;
-      return { ...prev, [p.id]: { category, programme: defaultProg } };
+      return { ...prev, [p.id]: { category, programme: defaultProg, intensity: 'standard' } };
     });
   };
 
@@ -107,6 +109,14 @@ export function TrainingCentrePage() {
       const existing = prev[playerId];
       if (!existing) return prev;
       return { ...prev, [playerId]: { ...existing, programme } };
+    });
+  };
+
+  const changeIntensity = (playerId: string, intensity: TrainingIntensity) => {
+    setSelections((prev) => {
+      const existing = prev[playerId];
+      if (!existing) return prev;
+      return { ...prev, [playerId]: { ...existing, intensity } };
     });
   };
 
@@ -119,6 +129,7 @@ export function TrainingCentrePage() {
         playerId,
         category: v.category,
         programme: v.programme,
+        intensity: v.intensity,
       }));
       await apiFetch(`/api/leagues/${leagueId}/training/confirm`, {
         method: 'POST',
@@ -262,31 +273,78 @@ export function TrainingCentrePage() {
               </button>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead className="text-slate-400 border-b border-slate-800 text-left">
-                  <tr>
-                    <th className="py-2">Player</th>
-                    <th className="py-2">Programme</th>
-                    <th className="py-2 text-right">Previous Form</th>
-                    <th className="py-2 text-right">Updated Form</th>
-                    <th className="py-2 text-right">Workload</th>
-                    <th className="py-2 text-right">Result</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/70">
-                  {(sessionToDisplay.selections || []).map((sel: any) => (
-                    <tr key={sel.playerId}>
-                      <td className="py-2.5 font-bold text-white">{sel.playerName || sel.playerId}</td>
-                      <td className="py-2.5 text-slate-300">{sel.programmeLabel || sel.programme}</td>
-                      <td className="py-2.5 text-right tabular-nums text-slate-400">{sel.previousForm}</td>
-                      <td className="py-2.5 text-right tabular-nums font-bold text-white">{sel.updatedForm}</td>
-                      <td className="py-2.5 text-right tabular-nums text-slate-400">{sel.workloadAfter}%</td>
-                      <td className="py-2.5 text-right font-bold text-emerald-400">{sel.resultLabel}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {(sessionToDisplay.selections || []).map((sel: any) => {
+                const tier: TrainingOutcomeTier = sel.outcome || 'no_change';
+                const badgeStyle =
+                  tier === 'excellent'
+                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                    : tier === 'improvement'
+                    ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                    : tier === 'setback'
+                    ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                    : 'bg-slate-800 text-slate-300 border-slate-700';
+                const cardBorder =
+                  tier === 'excellent'
+                    ? 'border-emerald-500/40'
+                    : tier === 'improvement'
+                    ? 'border-sky-500/35'
+                    : tier === 'setback'
+                    ? 'border-rose-500/40'
+                    : 'border-slate-800';
+                const delta = Number(sel.attributeDelta ?? 0);
+                const deltaLabel = delta > 0 ? `+${delta}` : String(delta);
+                return (
+                  <div
+                    key={sel.playerId}
+                    className={`rounded-xl bg-slate-950/80 border ${cardBorder} p-3.5 space-y-2`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-extrabold text-sm text-white truncate">
+                          {sel.playerName || sel.playerId}
+                        </div>
+                        <div className="text-[11px] text-slate-400 truncate">
+                          {sel.programmeLabel || sel.programme} •{' '}
+                          <span className="capitalize">{sel.intensity || 'standard'}</span>
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider border shrink-0 ${badgeStyle}`}
+                      >
+                        {sel.resultLabel}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between text-xs bg-slate-900/90 rounded-lg px-2.5 py-1.5 tabular-nums">
+                      <span className="text-slate-400 capitalize">{sel.bonusSkill}</span>
+                      <span className="font-black text-white">
+                        {sel.previousValue ?? '—'} → {sel.newValue ?? '—'}{' '}
+                        <span
+                          className={
+                            delta > 0
+                              ? 'text-emerald-400'
+                              : delta < 0
+                              ? 'text-rose-400'
+                              : 'text-slate-400'
+                          }
+                        >
+                          ({deltaLabel})
+                        </span>
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
+                      <span>WL {sel.workloadBefore ?? 0}% → {sel.workloadAfter}%</span>
+                      {sel.fitnessAfter != null && <span>Fitness {sel.fitnessAfter}%</span>}
+                    </div>
+
+                    {sel.message && (
+                      <p className="text-[11px] text-slate-300 leading-snug">{sel.message}</p>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
@@ -358,8 +416,8 @@ export function TrainingCentrePage() {
                       <div className="text-[11px] text-slate-400 capitalize">
                         {sel.category} • {sel.programmeLabel || sel.programme}
                       </div>
-                      <div className="text-[11px] text-sky-300 font-semibold mt-1 tabular-nums">
-                        Form {sel.previousForm} → Expected {sel.updatedForm} • WL {sel.workloadAfter}%
+                      <div className="text-[11px] text-sky-300 font-semibold mt-1 tabular-nums capitalize">
+                        {sel.intensity || 'standard'} intensity • Target: {sel.bonusSkill} ({sel.previousValue ?? '—'}) • WL {sel.workloadAfter}%
                       </div>
                     </div>
                   ))}
@@ -493,21 +551,44 @@ export function TrainingCentrePage() {
                         )}
 
                         {sel && (
-                          <div className="pt-2 border-t border-slate-800/80 space-y-1">
-                            <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                              Assigned Programme
-                            </label>
-                            <select
-                              value={sel.programme}
-                              onChange={(e) => changeProgramme(p.id, e.target.value)}
-                              className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
-                            >
-                              {programmes.map((pr) => (
-                                <option key={pr.id} value={pr.id}>
-                                  {pr.label} — {pr.description}
-                                </option>
-                              ))}
-                            </select>
+                          <div className="pt-2 border-t border-slate-800/80 space-y-2">
+                            <div className="space-y-1">
+                              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                Assigned Programme
+                              </label>
+                              <select
+                                value={sel.programme}
+                                onChange={(e) => changeProgramme(p.id, e.target.value)}
+                                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                              >
+                                {programmes.map((pr) => (
+                                  <option key={pr.id} value={pr.id}>
+                                    {pr.label} — {pr.description}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="space-y-1">
+                              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                Training Intensity
+                              </label>
+                              <div className="grid grid-cols-3 gap-1">
+                                {(['light', 'standard', 'intensive'] as const).map((level) => (
+                                  <button
+                                    key={level}
+                                    type="button"
+                                    onClick={() => changeIntensity(p.id, level)}
+                                    className={`px-2 py-1 rounded text-[11px] font-bold capitalize border ${
+                                      sel.intensity === level
+                                        ? 'bg-amber-500 text-slate-950 border-amber-500'
+                                        : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
+                                    }`}
+                                  >
+                                    {level}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
                           </div>
                         )}
                       </div>

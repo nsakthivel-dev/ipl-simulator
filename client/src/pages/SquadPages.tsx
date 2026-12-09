@@ -324,6 +324,61 @@ export function PlayerProfilePage() {
             </div>
           ))}
         </div>
+
+        {/* RECENT TRAINING HISTORY */}
+        <div className="bg-[#111622] border border-slate-800 rounded-xl p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+              Recent Training History
+            </h2>
+            <span className="text-[11px] text-slate-500">
+              Workload: {player.workload ?? 0}% • Fitness: {player.fitness}%
+            </span>
+          </div>
+          {!player.trainingHistory || player.trainingHistory.length === 0 ? (
+            <p className="text-xs text-slate-400">
+              No training sessions recorded yet for this player.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {player.trainingHistory.slice(0, 6).map((entry: any, idx: number) => {
+                const badgeClass =
+                  entry.outcome === 'excellent'
+                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                    : entry.outcome === 'improvement'
+                    ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                    : entry.outcome === 'setback'
+                    ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                    : 'bg-slate-800 text-slate-300 border-slate-700';
+                const deltaStr = entry.delta > 0 ? `+${entry.delta}` : String(entry.delta);
+                return (
+                  <div
+                    key={`${entry.fixtureId}-${idx}`}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-900/80 border border-slate-800 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-white">
+                        {entry.programmeLabel}{' '}
+                        <span className="text-[11px] font-normal text-slate-400 capitalize">
+                          ({entry.intensity} • {entry.bonusSkill})
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 truncate">{entry.message}</div>
+                    </div>
+                    <div className="flex items-center gap-2.5 shrink-0 tabular-nums">
+                      <span className="font-bold text-slate-200">
+                        {entry.previousValue} → {entry.newValue} ({deltaStr})
+                      </span>
+                      <span className={`px-2 py-0.5 rounded border text-[10px] font-extrabold uppercase ${badgeClass}`}>
+                        {entry.outcome.replace('_', ' ')}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
     </Layout>
   );

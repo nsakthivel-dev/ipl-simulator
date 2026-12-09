@@ -219,6 +219,10 @@ export const squadPlayers = pgTable(
       .$type<Array<{ fixtureId: string; runs: number; balls: number; wickets: number; economy: number; formDelta: number; formAfter: number }>>()
       .notNull()
       .default([]),
+    trainingHistory: jsonb('training_history')
+      .$type<Array<import('../../shared/formAndTraining.js').TrainingHistoryEntry>>()
+      .notNull()
+      .default([]),
     trainingFocus: jsonb('training_focus')
       .$type<{ fixtureId: string; category: 'batting' | 'bowling'; programme: string; programmeLabel: string; bonusSkill: string; effectiveness: number } | null>(),
     confidence: integer('confidence').notNull().default(75),
@@ -243,14 +247,21 @@ export const trainingSessions = pgTable(
           category: 'batting' | 'bowling';
           programme: string;
           programmeLabel?: string;
+          intensity?: 'light' | 'standard' | 'intensive';
+          outcome?: 'excellent' | 'improvement' | 'no_change' | 'setback';
           bonusSkill?: string;
+          previousValue?: number;
+          newValue?: number;
+          attributeDelta?: number;
           previousForm?: number;
           updatedForm?: number;
           formDelta: number;
           workloadBefore?: number;
           workloadAfter: number;
+          fitnessAfter?: number;
           effectiveness: number;
           resultLabel?: string;
+          message?: string;
         }>
       >()
       .notNull(),

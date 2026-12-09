@@ -85,6 +85,7 @@ export interface PlayerSummary {
   formTrend?: 'rising' | 'stable' | 'declining';
   workload?: number;
   recentPerformances?: import('./formAndTraining.js').FormPerformanceEntry[];
+  trainingHistory?: import('./formAndTraining.js').TrainingHistoryEntry[];
   trainingFocus?: import('./formAndTraining.js').PlayerTrainingFocus | null;
   confidence: number;
   injuredUntilMatch?: number;

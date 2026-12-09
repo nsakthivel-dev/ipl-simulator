@@ -173,6 +173,7 @@ ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS previous_form INTEGER NOT NUL
 ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS form_trend TEXT NOT NULL DEFAULT 'stable';
 ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS workload INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS recent_performances JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS training_history JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS training_focus JSONB;
 
 CREATE TABLE IF NOT EXISTS fixtures (

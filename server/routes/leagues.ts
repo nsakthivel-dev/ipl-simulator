@@ -515,6 +515,7 @@ leaguesRouter.post('/:leagueId/training/confirm', requireAuth, async (req, res) 
         playerId: z.string().min(1),
         category: z.enum(['batting', 'bowling']),
         programme: z.string().min(1),
+        intensity: z.enum(['light', 'standard', 'intensive']).optional(),
       })
     ),
   });
@@ -581,6 +582,7 @@ leaguesRouter.post('/:leagueId/fixtures/:fixtureId/training', requireAuth, async
         playerId: z.string().min(1),
         category: z.enum(['batting', 'bowling']),
         programme: z.string().min(1),
+        intensity: z.enum(['light', 'standard', 'intensive']).optional(),
       })
     ),
   });
