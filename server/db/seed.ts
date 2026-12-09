@@ -4,6 +4,10 @@ import { initializeDatabase } from './init.js';
 import { franchises, franchiseBranding, players, playerAttributes, squadPlayers, users } from './schema.js';
 import { FRANCHISES } from '../../shared/franchises.js';
 import { SEED_ROSTER } from '../data/rosterData.js';
+import {
+  resolveAuthoritativeOvr,
+  syncAllPlayerOvrsFromIntelligence,
+} from '../services/ovrSyncService.js';
 import bcrypt from 'bcryptjs';
 
 export async function ensureSeeded(): Promise<void> {
@@ -50,6 +54,13 @@ export async function ensureSeeded(): Promise<void> {
 
   // Ensure all real retained players from SEED_ROSTER are present and up to date
   for (const p of SEED_ROSTER) {
+    const authoritativeOvr =
+      resolveAuthoritativeOvr({
+        externalPlayerId: p.externalPlayerId,
+        id: p.id,
+        name: p.name,
+      }).ovr ?? p.overallRating;
+
     await db
       .insert(players)
       .values({
@@ -67,7 +78,7 @@ export async function ensureSeeded(): Promise<void> {
         battingRating: p.battingRating,
         bowlingRating: p.bowlingRating,
         fieldingRating: p.fieldingRating,
-        overallRating: p.overallRating,
+        overallRating: authoritativeOvr,
         basePrice: p.basePrice,
       })
       .onConflictDoUpdate({
@@ -86,7 +97,7 @@ export async function ensureSeeded(): Promise<void> {
           battingRating: p.battingRating,
           bowlingRating: p.bowlingRating,
           fieldingRating: p.fieldingRating,
-          overallRating: p.overallRating,
+          overallRating: authoritativeOvr,
           basePrice: p.basePrice,
         },
       });
@@ -132,6 +143,9 @@ export async function ensureSeeded(): Promise<void> {
       })
       .onConflictDoNothing();
   }
+
+  // Synchronize all existing master & auction-imported player OVRs without altering squads or matches
+  await syncAllPlayerOvrsFromIntelligence();
 }
 
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('seed.ts')) {

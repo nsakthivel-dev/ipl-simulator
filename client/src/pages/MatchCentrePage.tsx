@@ -247,10 +247,10 @@ export function MatchCentrePage() {
         )}
 
         {/* 3-COLUMN MATCH CENTRE */}
-        <div className="grid lg:grid-cols-12 gap-4">
+        <div className="grid lg:grid-cols-12 gap-4 items-stretch">
           {/* LEFT: Batting */}
-          <div className="lg:col-span-4 bg-[#111622] border border-slate-800 rounded-xl p-4 space-y-3">
-            <div className="flex items-center justify-between">
+          <div className="lg:col-span-4 bg-[#111622] border border-slate-800 rounded-xl p-3.5 flex flex-col gap-2.5 min-h-0 lg:max-h-[760px]">
+            <div className="flex items-center justify-between shrink-0">
               <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">Crease &amp; Batting</h2>
               {activePartnership && (
                 <span className="text-[11px] text-sky-400">
@@ -259,39 +259,39 @@ export function MatchCentrePage() {
               )}
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-1.5 shrink-0">
               {[striker, nonStriker].filter(Boolean).map((b: any, i) => (
-                <div key={b.playerId} className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 flex justify-between items-center text-xs">
-                  <div>
-                    <div className="font-bold text-white">
+                <div key={b.playerId} className="p-2 rounded-lg bg-slate-900 border border-slate-800 flex justify-between items-center text-xs">
+                  <div className="min-w-0 pr-2">
+                    <div className="font-bold text-white truncate">
                       {b.name} {i === 0 ? '*' : ''}
                     </div>
                     <div className="text-[11px] text-slate-400">SR {b.strikeRate} • 4s:{b.fours} 6s:{b.sixes}</div>
                   </div>
-                  <div className="text-base font-black text-amber-400">
+                  <div className="text-base font-black text-amber-400 shrink-0 tabular-nums">
                     {b.runs} <span className="text-xs font-normal text-slate-400">({b.balls})</span>
                   </div>
                 </div>
               ))}
             </div>
 
-            <div className="pt-2 border-t border-slate-800 max-h-60 overflow-y-auto">
+            <div className="pt-2 border-t border-slate-800 flex-1 min-h-0 overflow-y-auto pr-1">
               <table className="w-full text-xs">
-                <thead className="text-slate-500 text-left">
+                <thead className="sticky top-0 z-10 bg-[#111622] text-slate-500 text-left">
                   <tr>
                     <th className="py-1">Batter</th>
-                    <th className="text-right">R</th>
-                    <th className="text-right">B</th>
-                    <th className="text-right">SR</th>
+                    <th className="text-right py-1">R</th>
+                    <th className="text-right py-1">B</th>
+                    <th className="text-right py-1">SR</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
-                  {inn.battingCard.slice(0, 8).map((row) => (
+                  {inn.battingCard.map((row) => (
                     <tr key={row.playerId} className={row.isOut ? 'text-slate-500' : 'text-slate-200'}>
-                      <td className="py-1.5 pr-2 truncate max-w-[140px]">{row.name}</td>
-                      <td className="text-right font-bold">{row.runs}</td>
-                      <td className="text-right">{row.balls}</td>
-                      <td className="text-right">{row.strikeRate}</td>
+                      <td className="py-1.5 pr-2 truncate max-w-[155px]">{row.name}</td>
+                      <td className="text-right font-bold tabular-nums">{row.runs}</td>
+                      <td className="text-right tabular-nums">{row.balls}</td>
+                      <td className="text-right tabular-nums">{row.strikeRate}</td>
                     </tr>
                   ))}
                 </tbody>

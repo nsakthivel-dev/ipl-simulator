@@ -2,7 +2,10 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../server/app.js';
 import { ensureSeeded } from '../server/db/seed.js';
-import { closeDb, resetDbInstanceForTests } from '../server/db/index.js';
+import { closeDb, getDb, resetDbInstanceForTests } from '../server/db/index.js';
+import { players } from '../server/db/schema.js';
+import { eq } from 'drizzle-orm';
+import { syncAllPlayerOvrsFromIntelligence } from '../server/services/ovrSyncService.js';
 import { FRANCHISES } from '../shared/franchises.js';
 import { SEED_ROSTER } from '../server/data/rosterData.js';
 
@@ -292,5 +295,120 @@ describe('Auction-to-Cricket-Game Bridge Integration', () => {
     expect(statusRes.body.launched).toBe(true);
     expect(statusRes.body.leagueId).toBe(res1.body.leagueId);
     expect(statusRes.body.leagueMode).toBe('single_player');
+  });
+
+  it('preserves authoritative Auction OVR (e.g., Trent Boult 89, Matheesha Pathirana 86) and safely migrates outdated DB OVRs without altering squads', async () => {
+    const snapshotId = 'solo-ovr-sync-test-01';
+    const franchisesPayload = FRANCHISES.map((f, fIdx) => {
+      const fPlayers = SEED_ROSTER.filter((p) => p.defaultFranchiseId === f.id).slice(0, 15);
+      const mapped = fPlayers.map((p) => ({
+        id: p.externalPlayerId,
+        name: p.name,
+        role: p.role,
+        nationality: p.nationality,
+        isOverseas: p.isOverseas,
+        priceCr: 4.5,
+        purchaseType: 'PURCHASED' as const,
+        battingHand: p.battingHand,
+        bowlingStyle: p.bowlingStyle,
+        age: p.age,
+        photoPath: p.portraitUrl,
+      }));
+      if (fIdx === 0) {
+        mapped.push({
+          id: 'trent-boult',
+          name: 'Trent Boult',
+          role: 'Bowler',
+          nationality: 'New Zealand',
+          isOverseas: true,
+          priceCr: 6.0,
+          purchaseType: 'PURCHASED' as const,
+          battingHand: 'Right',
+          bowlingStyle: 'Left-arm Fast',
+          age: 35,
+          photoPath: '/assets/players/trent-boult.png',
+          ovr: 89,
+        } as any);
+        mapped.push({
+          id: 'matheesha-pathirana',
+          name: 'Matheesha Pathirana',
+          role: 'Bowler',
+          nationality: 'Sri Lanka',
+          isOverseas: true,
+          priceCr: 6.0,
+          purchaseType: 'PURCHASED' as const,
+          battingHand: 'Right',
+          bowlingStyle: 'Right-arm Fast',
+          age: 22,
+          photoPath: '/assets/players/matheesha-pathirana.png',
+          ovr: 86,
+        } as any);
+      }
+      return {
+        franchiseCode: f.code,
+        name: f.name,
+        purseTotalCr: 120,
+        purseSpentCr: 80,
+        purseRemainingCr: 40,
+        squadSize: mapped.length,
+        overseasCount: mapped.filter((p) => p.isOverseas).length,
+        players: mapped,
+      };
+    });
+
+    const res = await request(app)
+      .post('/api/auction/launch-league')
+      .set('x-auction-api-key', apiKey)
+      .send({
+        auctionRoomId: snapshotId,
+        auctionResultId: snapshotId,
+        snapshotId,
+        roomCode: 'OVR89',
+        seasonName: 'TATA IPL 2027',
+        auctionMode: 'solo',
+        hostUserId: 'solo-user',
+        participants: [
+          { auctionUserId: 'solo-user', displayName: 'OVR Tester', franchiseCode: 'CHE', isHost: true },
+        ],
+        bots: FRANCHISES.filter((f) => f.code !== 'CHE').map((f) => ({ franchiseCode: f.code })),
+        franchises: franchisesPayload,
+      });
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+
+    const reg = await request(app).post('/api/auth/register').send({
+      email: 'ovr_tester@test.local',
+      username: 'ovr_tester',
+      displayName: 'OVR Tester',
+      password: 'Password123!',
+    });
+    const token = reg.body.token;
+    await request(app)
+      .post('/api/auction/claim-invite')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ inviteToken: res.body.participantInvites[0].inviteToken });
+
+    const sqRes = await request(app)
+      .get(`/api/leagues/${res.body.leagueId}/squad/franchise-che`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(sqRes.status).toBe(200);
+
+    const boult = sqRes.body.players.find((p: any) => p.name === 'Trent Boult');
+    const pathirana = sqRes.body.players.find((p: any) => p.name === 'Matheesha Pathirana');
+    expect(boult?.overallRating).toBe(89);
+    expect(pathirana?.overallRating).toBe(86);
+
+    // Simulate an outdated DB rating (70) and verify idempotent migration restores 89
+    const db = await getDb();
+    await db.update(players).set({ overallRating: 70 }).where(eq(players.id, boult.id));
+    const report = await syncAllPlayerOvrsFromIntelligence();
+    expect(report.updatedCount).toBeGreaterThanOrEqual(1);
+    const updatedChange = report.changes.find((c) => c.playerId === boult.id);
+    expect(updatedChange?.previousOvr).toBe(70);
+    expect(updatedChange?.updatedOvr).toBe(89);
+
+    const sqAfter = await request(app)
+      .get(`/api/leagues/${res.body.leagueId}/squad/franchise-che`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(sqAfter.body.players.find((p: any) => p.id === boult.id)?.overallRating).toBe(89);
   });
 });

@@ -34,6 +34,7 @@ import { generateIPLSchedule } from '../engine/seasonEngine.js';
 import { generateDeterministicConditions } from '../engine/conditions.js';
 import { selectAIPlayingXI } from '../engine/aiManager.js';
 import { syncLeagueFixturesControl } from './fixtureEligibility.js';
+import { resolveAuthoritativeOvr } from './ovrSyncService.js';
 
 const BRIDGE_SYSTEM_USER_ID = 'usr_auction_bridge';
 
@@ -409,36 +410,49 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
       for (const pl of fData.players) {
         let master = byExtId.get(pl.id) || byNormName.get(normalizeName(pl.name));
         const { portraitUrl, assetVerified } = resolveAuctionPlayerPortrait(pl.photoPath);
+        const ovrResolution = resolveAuthoritativeOvr({
+          externalPlayerId: pl.id,
+          id: master?.id,
+          name: pl.name,
+          explicitOvr: pl.ovr ?? null,
+        });
+        const authoritativeOvr = ovrResolution.ovr;
+        const intel = ovrResolution.intel;
 
         if (!master) {
           const role = mapRole(pl.role, pl.bowlingStyle);
           const battingHand = mapBattingHand(pl.battingHand);
           const bowlingStyle = mapBowlingStyle(pl.bowlingStyle, role);
           const ratings = buildBaselineRatings(role, bowlingStyle, pl.priceCr);
+          const finalOvr = authoritativeOvr ?? ratings.overall;
           const newPlayerId = `plr-auc-${crypto.randomBytes(5).toString('hex')}`;
           const priceLakh = Math.max(0, Math.round(pl.priceCr * 100));
+          const bp = intel?.battingProfile;
+          const bwl = intel?.bowlingProfile;
+          const intVal = (v: number | undefined | null, fallback: number) =>
+            Math.round(typeof v === 'number' && Number.isFinite(v) ? v : fallback);
 
           const newAttr = {
             playerId: newPlayerId,
-            battingTechnique: ratings.bat,
-            power: ratings.bat,
-            timing: ratings.bat,
-            againstPace: ratings.bat,
-            againstSpin: ratings.bat - 1,
-            runningBetweenWickets: 72,
-            boundaryAbility: ratings.bat,
-            finishingAbility: Math.max(55, ratings.bat - 2),
-            composure: 72,
-            pace: bowlingStyle.includes('Fast') || bowlingStyle.includes('Medium') ? ratings.bowl : 25,
-            swing: bowlingStyle.includes('Fast') ? ratings.bowl - 2 : 25,
-            seam: bowlingStyle.includes('Fast') || bowlingStyle.includes('Medium') ? ratings.bowl - 2 : 25,
-            spin: bowlingStyle.includes('break') || bowlingStyle.includes('Orthodox') || bowlingStyle.includes('Wrist') ? ratings.bowl : 25,
-            control: ratings.bowl,
-            accuracy: ratings.bowl,
-            variations: Math.max(30, ratings.bowl - 3),
-            yorkerSkill: Math.max(30, ratings.bowl - 4),
-            slowerBallSkill: Math.max(30, ratings.bowl - 3),
-            deathOverSkill: Math.max(30, ratings.bowl - 4),
+            battingTechnique: intVal(bp?.defensiveTechnique, ratings.bat),
+            power: intVal(bp?.battingPower, ratings.bat),
+            timing: intVal(bp?.timing, ratings.bat),
+            againstPace: intVal(bp?.paceHandling, ratings.bat),
+            againstSpin: intVal(bp?.spinHandling, ratings.bat - 1),
+            runningBetweenWickets: intVal(bp?.strikeRotation, 72),
+            boundaryAbility: intVal(bp?.boundaryFrequency, ratings.bat),
+            finishingAbility: intVal(bp?.deathOverPerformance, Math.max(55, ratings.bat - 2)),
+            composure: intVal(bp?.pressureHandling, 72),
+            pace: intVal(bwl?.pace, bowlingStyle.includes('Fast') || bowlingStyle.includes('Medium') ? ratings.bowl : 25),
+            swing: intVal(bwl?.swing, bowlingStyle.includes('Fast') ? ratings.bowl - 2 : 25),
+            seam: intVal(bwl?.seamMovement, bowlingStyle.includes('Fast') || bowlingStyle.includes('Medium') ? ratings.bowl - 2 : 25),
+            spin: intVal(bwl?.spin, bowlingStyle.includes('break') || bowlingStyle.includes('Orthodox') || bowlingStyle.includes('Wrist') ? ratings.bowl : 25),
+            control: intVal(bwl?.lineControl, ratings.bowl),
+            accuracy: intVal(bwl?.accuracy, ratings.bowl),
+            variations: intVal(bwl?.variation, Math.max(30, ratings.bowl - 3)),
+            yorkerSkill: intVal(bwl?.yorkerExecution, Math.max(30, ratings.bowl - 4)),
+            slowerBallSkill: intVal(bwl?.slowerBallExecution, Math.max(30, ratings.bowl - 3)),
+            deathOverSkill: intVal(bwl?.deathOverEffectiveness, Math.max(30, ratings.bowl - 4)),
             catching: ratings.field,
             groundFielding: ratings.field,
             throwing: ratings.field,
@@ -447,7 +461,7 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
             stamina: 90,
             confidence: 76,
             form: 74,
-            pressureHandling: 74,
+            pressureHandling: intVal(bwl?.pressureHandling ?? bp?.pressureHandling, 74),
           };
 
           master = {
@@ -465,7 +479,7 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
             battingRating: ratings.bat,
             bowlingRating: ratings.bowl,
             fieldingRating: ratings.field,
-            overallRating: ratings.overall,
+            overallRating: finalOvr,
             basePrice: priceLakh,
           };
 
@@ -483,18 +497,25 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
             reason: 'No pre-seeded master player match',
             resolution: 'Created player record from auction data',
           });
-        } else if (assetVerified && master.portraitUrl !== portraitUrl) {
-          await tx
-            .update(players)
-            .set({ portraitUrl })
-            .where(eq(players.id, master.id));
-          master = { ...master, portraitUrl };
+        } else {
+          const patch: Partial<{ portraitUrl: string; overallRating: number }> = {};
+          if (assetVerified && master.portraitUrl !== portraitUrl) {
+            patch.portraitUrl = portraitUrl;
+          }
+          if (authoritativeOvr !== null && master.overallRating !== authoritativeOvr) {
+            patch.overallRating = authoritativeOvr;
+          }
+          if (Object.keys(patch).length > 0) {
+            await tx.update(players).set(patch).where(eq(players.id, master.id));
+            master = { ...master, ...patch };
+          }
         }
 
         if (seenPlayerIds.has(master.id)) continue;
         seenPlayerIds.add(master.id);
 
         const priceLakh = Math.max(0, Math.round(pl.priceCr * 100));
+        const baseSource = (pl.originalSourceData || pl) as Record<string, unknown>;
         squadImportBatch.push({
           id: `asi_${crypto.randomUUID()}`,
           integrationId,
@@ -507,7 +528,8 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
           nationality: pl.nationality,
           purchaseType: pl.purchaseType,
           purchasePriceLakh: priceLakh,
-          originalSourceData: (pl.originalSourceData || pl) as Record<string, unknown>,
+          originalSourceData:
+            authoritativeOvr !== null ? { ...baseSource, ovr: authoritativeOvr } : baseSource,
         });
 
         const attr = attrByPlayerId.get(master.id);
