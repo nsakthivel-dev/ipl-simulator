@@ -30,6 +30,7 @@ import {
 } from './fielding.js';
 import { isPaceBowler, isSpinBowler, validateDeliveryStrategyForBowler } from './tactics.js';
 import { selectNextBatterForSituation } from './battingOrderEngine.js';
+import { validateBowlerEligibility } from './bowlingEligibility.js';
 import { chooseNextBowlerForPhase } from './bowlingPlanEngine.js';
 import {
   executeBowlerDelivery,
@@ -110,6 +111,10 @@ export function createInningsState(
   );
   const openingBowler =
     validOpeningBowler || bowlers[0]?.id || bowlingSetup.xiPlayers[0].id;
+  const secondOpeningBowler =
+    bowlingSetup.tactics.openingBowlers.find((id) => id !== openingBowler && bowlers.some((b) => b.id === id)) ||
+    bowlers.find((b) => b.id !== openingBowler)?.id ||
+    openingBowler;
 
   const p1 = playerMap.get(opener1)!;
   const p2 = playerMap.get(opener2)!;
@@ -127,6 +132,10 @@ export function createInningsState(
     nonStrikerId: opener2,
     currentBowlerId: openingBowler,
     lastBowlerId: null,
+    end1BowlerId: openingBowler,
+    end2BowlerId: secondOpeningBowler,
+    activeBowlingEnd: 1,
+    bowlerReplacementRequired: false,
     battingCard,
     bowlingCard,
     fallOfWickets: [],
@@ -341,20 +350,60 @@ export function simulateNextBall(
       ? nextState.homeTactics
       : nextState.awayTactics;
 
-  if (!innings.currentBowlerId) {
-    innings.currentBowlerId = selectNextBowler(innings, bowlingSetup, bowlTactics, rules);
-  }
-
-  const striker = ctx.playersById.get(innings.strikerId!)!;
-  const nonStriker = ctx.playersById.get(innings.nonStrikerId!)!;
-  const bowler = ctx.playersById.get(innings.currentBowlerId)!;
-
-  const sequence = (nextState.recentDeliveries.at(-1)?.sequence ?? 0) + 1;
-  const rng = new SeededRNG(`${nextState.seed}:seq:${sequence}`);
-
   const over = Math.floor(innings.legalBalls / 6);
   const ballInOver = (innings.legalBalls % 6) + 1;
   const phase = getPhase(over, rules.powerplayOvers, rules.oversPerInnings);
+
+  const striker = ctx.playersById.get(innings.strikerId!)!;
+  const nonStriker = ctx.playersById.get(innings.nonStrikerId!)!;
+
+  // Ensure active bowling end & currentBowlerId always pass the central eligibility validator
+  const activeEnd: 1 | 2 = innings.activeBowlingEnd ?? (over % 2 === 0 ? 1 : 2);
+  innings.activeBowlingEnd = activeEnd;
+  if (!innings.end1BowlerId || !innings.end2BowlerId) {
+    const fallbackSecond =
+      innings.bowlingCard.find((b) => b.playerId !== innings.currentBowlerId)?.playerId ??
+      innings.currentBowlerId;
+    if (!innings.end1BowlerId) innings.end1BowlerId = innings.currentBowlerId;
+    if (!innings.end2BowlerId) innings.end2BowlerId = fallbackSecond;
+  }
+
+  let candidateBowlerId = innings.currentBowlerId;
+  let preCheck = validateBowlerEligibility(nextState, innings, candidateBowlerId, over, {
+    fieldingXI: bowlingSetup.xiPlayers,
+    rules,
+  });
+
+  if (!preCheck.eligible) {
+    if (innings.legalBalls % 6 === 0) {
+      candidateBowlerId = selectNextBowler(
+        innings,
+        bowlingSetup,
+        bowlTactics,
+        rules,
+        striker,
+        nextState.conditions
+      );
+      preCheck = validateBowlerEligibility(nextState, innings, candidateBowlerId, over, {
+        fieldingXI: bowlingSetup.xiPlayers,
+        rules,
+      });
+      if (!preCheck.eligible) {
+        throw new Error(preCheck.reason || `No eligible bowler available for over ${over + 1}.`);
+      }
+      innings.currentBowlerId = candidateBowlerId;
+      if (activeEnd === 1) innings.end1BowlerId = candidateBowlerId;
+      else innings.end2BowlerId = candidateBowlerId;
+      innings.bowlerReplacementRequired = false;
+    } else {
+      throw new Error(preCheck.reason || 'Current bowler is ineligible to continue.');
+    }
+  }
+
+  const bowler = ctx.playersById.get(innings.currentBowlerId!)!;
+
+  const sequence = (nextState.recentDeliveries.at(-1)?.sequence ?? 0) + 1;
+  const rng = new SeededRNG(`${nextState.seed}:seq:${sequence}`);
 
   // Apply phase-specific or AI-intelligent field placement at start of over / phase transitions
   if (bowlingSetup.isAI) {
@@ -802,21 +851,58 @@ export function simulateNextBall(
       finalizeMatchOutcome(nextState, ctx);
       pendingDecision = 'MATCH_COMPLETE';
     }
-  } else if (isWicket) {
-    pendingDecision = 'WICKET_FALLEN';
-  } else if (overCompleted) {
-    const completedOverNum = Math.floor(innings.legalBalls / 6);
-    if (completedOverNum === 8 || completedOverNum === 15) {
-      pendingDecision = 'STRATEGIC_TIMEOUT';
-    } else {
-      pendingDecision = 'START_OF_OVER';
+  } else {
+    if (overCompleted) {
+      const nextEnd: 1 | 2 = (innings.activeBowlingEnd ?? 1) === 1 ? 2 : 1;
+      innings.activeBowlingEnd = nextEnd;
+      const nextOverIdx = Math.floor(innings.legalBalls / 6);
+      const assignedEndBowlerId = nextEnd === 1 ? innings.end1BowlerId : innings.end2BowlerId;
+      const endCheck = validateBowlerEligibility(nextState, innings, assignedEndBowlerId, nextOverIdx, {
+        fieldingXI: bowlingSetup.xiPlayers,
+        rules,
+      });
+
+      if (endCheck.eligible && assignedEndBowlerId) {
+        innings.currentBowlerId = assignedEndBowlerId;
+        innings.bowlerReplacementRequired = false;
+      } else if (bowlingSetup.isAI) {
+        const nextStriker = innings.strikerId ? ctx.playersById.get(innings.strikerId) : null;
+        const aiReplacement = selectNextBowler(
+          innings,
+          bowlingSetup,
+          bowlTactics,
+          rules,
+          nextStriker,
+          nextState.conditions
+        );
+        innings.currentBowlerId = aiReplacement;
+        if (nextEnd === 1) innings.end1BowlerId = aiReplacement;
+        else innings.end2BowlerId = aiReplacement;
+        innings.bowlerReplacementRequired = false;
+      } else {
+        innings.currentBowlerId = null;
+        innings.bowlerReplacementRequired = true;
+      }
+
+      const completedOverNum = nextOverIdx;
+      if (isWicket) {
+        pendingDecision = 'WICKET_FALLEN';
+      } else if (innings.bowlerReplacementRequired) {
+        pendingDecision = 'SELECT_BOWLER';
+      } else if (completedOverNum === 8 || completedOverNum === 15) {
+        pendingDecision = 'STRATEGIC_TIMEOUT';
+      } else {
+        pendingDecision = 'START_OF_OVER';
+      }
+    } else if (isWicket) {
+      pendingDecision = 'WICKET_FALLEN';
     }
-    innings.currentBowlerId = selectNextBowler(innings, bowlingSetup, bowlTactics, rules);
   }
 
   nextState.pendingDecision = pendingDecision;
 
   const delivery: DeliveryRecord = {
+    id: `del_${nextState.matchId}_${innings.inningsNumber}_${sequence}`,
     sequence,
     inningsNumber: innings.inningsNumber,
     over,

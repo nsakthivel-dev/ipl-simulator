@@ -184,13 +184,20 @@ export function chooseNextBowlerForPhase(params: {
   const playerMap = new Map(params.xiPlayers.map((p) => [p.id, p]));
   const profileMap = new Map(params.xiPlayers.map((p) => [p.id, classifyPlayerRole(p)]));
 
+  const maxLegalBalls = params.rules.maxOversPerBowler * 6;
   const rawEligible = params.bowlingCard.filter((b) => {
     const oversBowled = Math.floor(b.ballsBowled / 6);
-    return oversBowled < params.rules.maxOversPerBowler && b.playerId !== params.lastBowlerId;
+    return (
+      b.ballsBowled < maxLegalBalls &&
+      oversBowled < params.rules.maxOversPerBowler &&
+      b.playerId !== params.lastBowlerId
+    );
   });
 
   if (rawEligible.length === 0) {
-    return params.bowlingCard[0]?.playerId || params.xiPlayers[0].id;
+    throw new Error(
+      `No eligible bowler available for over ${params.over + 1} (max ${params.rules.maxOversPerBowler} overs per bowler, no consecutive overs).`
+    );
   }
 
   // Prefer capable bowlers over part-timers/non-bowlers whenever available
@@ -229,8 +236,11 @@ export function chooseNextBowlerForPhase(params: {
           : scoreDeathBowler(p, prof, params.conditions);
 
     if (inPreferred) score += 15;
-    // Slight workload spread so one bowler doesn't burn all 4 overs before death
+    // Workload spread + preserve death specialists during powerplay
     score -= (ballsBowled / 6) * 4;
+    if (params.phase === 'powerplay' && prof.bowlingRoles.includes('death_over_specialist') && ballsBowled >= 12) {
+      score -= 18;
+    }
 
     // Matchup awareness against striker weakness
     if (strikerWeakness) {

@@ -18,6 +18,7 @@ import type {
   LiveMatchState,
   TeamBattingApproach,
 } from '@shared/types';
+import { getStableDeliveryKey, reconcileDeliveries } from '@shared/deliveryFeed';
 
 function allowedDeliveries(style: string): DeliveryStrategy[] {
   if (style.includes('Fast') || style.includes('Medium')) {
@@ -37,6 +38,7 @@ export function MatchCentrePage() {
   const [busy, setBusy] = useState(false);
   const [editingField, setEditingField] = useState(false);
   const [draftField, setDraftField] = useState<FielderPosition[] | null>(null);
+  const [editingEnd, setEditingEnd] = useState<1 | 2 | null>(null);
   const [tacticError, setTacticError] = useState('');
 
   const loadMatch = async () => {
@@ -59,7 +61,7 @@ export function MatchCentrePage() {
     ]);
     setMyFranchiseId(ov.myFranchiseId || '');
     setMatch(data.match);
-    setDeliveries(data.deliveries);
+    setDeliveries(reconcileDeliveries([], data.deliveries || [], 'replace', data.match?.matchId));
     setRecommendation(data.recommendation);
   };
 
@@ -68,13 +70,16 @@ export function MatchCentrePage() {
     if (!fixtureId) return;
     const socket = io();
     socket.emit('match:join', { fixtureId });
-    socket.on('match:state', ({ state, newDeliveries }: { state: LiveMatchState; newDeliveries: DeliveryRecord[] }) => {
+    const onMatchState = ({ state, newDeliveries }: { state: LiveMatchState; newDeliveries: DeliveryRecord[] }) => {
+      if (!state || state.fixtureId !== fixtureId) return;
       setMatch(state);
       if (newDeliveries?.length) {
-        setDeliveries((prev) => [...prev, ...newDeliveries]);
+        setDeliveries((prev) => reconcileDeliveries(prev, newDeliveries, 'merge', state.matchId));
       }
-    });
+    };
+    socket.on('match:state', onMatchState);
     return () => {
+      socket.off('match:state', onMatchState);
       socket.disconnect();
     };
   }, [fixtureId]);
@@ -82,17 +87,15 @@ export function MatchCentrePage() {
   const handleStep = async (mode: 'ball' | 'over' | 'innings' | 'full') => {
     if (!fixtureId || busy) return;
     setBusy(true);
+    const operationId = `op_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     try {
       const res = await apiFetch<{ match: LiveMatchState; newDeliveries: DeliveryRecord[] }>(
         `/api/matches/${fixtureId}/step`,
-        { method: 'POST', body: JSON.stringify({ mode }) }
+        { method: 'POST', body: JSON.stringify({ mode, operationId }) }
       );
       setMatch(res.match);
       if (res.newDeliveries?.length) {
-        setDeliveries((prev) => {
-          const seen = new Set(prev.map((d) => d.sequence));
-          return [...prev, ...res.newDeliveries.filter((d) => !seen.has(d.sequence))];
-        });
+        setDeliveries((prev) => reconcileDeliveries(prev, res.newDeliveries, 'merge', res.match.matchId));
         const last = res.newDeliveries.at(-1);
         if (last) {
           if (last.isWicket) soundEngine.playWicket();
@@ -116,13 +119,17 @@ export function MatchCentrePage() {
     setMatch(res.match);
   };
 
-  const updateTactic = async (patch: any, newBowlerId?: string) => {
+  const updateTactic = async (
+    patch: any,
+    newBowlerId?: string,
+    endAssignment?: { end: 1 | 2; bowlerId: string }
+  ) => {
     if (!fixtureId) return;
     setTacticError('');
     try {
       const res = await apiFetch<{ match: LiveMatchState }>(`/api/matches/${fixtureId}/tactics`, {
         method: 'POST',
-        body: JSON.stringify({ tactics: patch, newBowlerId }),
+        body: JSON.stringify({ tactics: patch, newBowlerId, endAssignment }),
       });
       setMatch(res.match);
       return true;
@@ -521,46 +528,167 @@ export function MatchCentrePage() {
                         <option>Defensive</option>
                       </select>
                     </div>
-                    {userIsBowling && inn.legalBalls % 6 === 0 && (
-                      <div className="p-2.5 rounded-lg bg-slate-900/90 border border-amber-500/30 space-y-2">
-                        <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
-                          Select Bowler for Over {currentOver + 1}
-                        </div>
-                        <div className="space-y-1 max-h-36 overflow-y-auto">
-                          {inn.bowlingCard.map((b) => {
-                            const oversDone = Math.floor(b.ballsBowled / 6);
-                            const isLast = inn.lastBowlerId === b.playerId;
-                            const maxed = oversDone >= 4;
-                            const isCurrent = inn.currentBowlerId === b.playerId;
-                            const disabled = busy || isLast || maxed;
-                            return (
-                              <button
-                                key={b.playerId}
-                                type="button"
-                                disabled={disabled}
-                                onClick={() => updateTactic({}, b.playerId)}
-                                className={`w-full flex items-center justify-between px-2 py-1.5 rounded text-left text-xs border transition ${
-                                  isCurrent
-                                    ? 'bg-amber-500/20 border-amber-500 text-amber-200'
-                                    : disabled
-                                      ? 'bg-slate-950/50 border-slate-800/50 text-slate-500 cursor-not-allowed'
-                                      : 'bg-slate-950 border-slate-800 hover:border-slate-600 text-slate-200'
+                    {/* Two-End Bowler Assignments (permanently visible) */}
+                    {(() => {
+                      const activeEnd: 1 | 2 = inn.activeBowlingEnd ?? (currentOver % 2 === 0 ? 1 : 2);
+                      const end1Bowler =
+                        inn.bowlingCard.find((b) => b.playerId === inn.end1BowlerId) ||
+                        (activeEnd === 1 ? currentBowler : undefined) ||
+                        inn.bowlingCard[0];
+                      const end2Bowler =
+                        inn.bowlingCard.find((b) => b.playerId === inn.end2BowlerId) ||
+                        (activeEnd === 2 ? currentBowler : undefined) ||
+                        inn.bowlingCard.find((b) => b.playerId !== end1Bowler?.playerId) ||
+                        inn.bowlingCard[0];
+                      const isMidOver = inn.legalBalls % 6 !== 0;
+
+                      const renderEndCard = (endNum: 1 | 2, endName: string, bRow: typeof end1Bowler) => {
+                        const isActive = activeEnd === endNum;
+                        const oversDone = bRow ? Math.floor(bRow.ballsBowled / 6) : 0;
+                        const maxed = oversDone >= 4;
+                        const needsReplacement = isActive && (inn.bowlerReplacementRequired || maxed || !bRow);
+                        const canChange = userIsBowling && !busy && (!isActive || !isMidOver);
+                        return (
+                          <div
+                            key={endNum}
+                            className={`p-2.5 rounded-lg border space-y-1.5 ${
+                              needsReplacement
+                                ? 'bg-rose-950/30 border-rose-500/50'
+                                : isActive
+                                  ? 'bg-slate-900/90 border-amber-500/40'
+                                  : 'bg-slate-900/60 border-slate-800'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                                  END {endNum} • {endName}
+                                </span>
+                                {isActive && (
+                                  <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                                    Bowling
+                                  </span>
+                                )}
+                              </div>
+                              <span
+                                className={`text-[10px] font-semibold ${
+                                  needsReplacement
+                                    ? 'text-rose-400'
+                                    : maxed
+                                      ? 'text-amber-400'
+                                      : 'text-emerald-400'
                                 }`}
                               >
-                                <span className="truncate pr-2">
-                                  {b.name}{' '}
-                                  <span className="text-[10px] text-slate-400">({b.bowlingStyle})</span>
+                                {needsReplacement ? 'Replacement Needed' : maxed ? 'Maxed (4.0)' : 'Eligible'}
+                              </span>
+                            </div>
+
+                            {bRow ? (
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-white truncate">{bRow.name}</div>
+                                  <div className="text-[10px] text-slate-400">{bRow.bowlingStyle}</div>
+                                  <div className="text-[10px] font-mono text-slate-300 mt-0.5">
+                                    Overs: {bRow.overs} | Wkts: {bRow.wickets} | Econ: {bRow.economy.toFixed(2)}
+                                  </div>
+                                </div>
+                                {userIsBowling && (
+                                  <button
+                                    type="button"
+                                    disabled={!canChange}
+                                    onClick={() => setEditingEnd(editingEnd === endNum ? null : endNum)}
+                                    className="shrink-0 px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-semibold text-amber-300 border border-slate-700"
+                                  >
+                                    {editingEnd === endNum ? 'Close' : 'Change Bowler'}
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs text-rose-300">No bowler assigned</span>
+                                {userIsBowling && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingEnd(endNum)}
+                                    className="px-2.5 py-1 rounded bg-rose-500 text-white text-[11px] font-bold"
+                                  >
+                                    Assign Bowler
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      };
+
+                      return (
+                        <div className="space-y-2">
+                          {renderEndCard(1, 'Pavilion End', end1Bowler)}
+                          {renderEndCard(2, 'Stadium End', end2Bowler)}
+
+                          {userIsBowling && editingEnd !== null && (
+                            <div className="p-2.5 rounded-lg bg-slate-950 border border-amber-500/40 space-y-2">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                                  Select Eligible Bowler for End {editingEnd}
                                 </span>
-                                <span className="shrink-0 text-[11px] font-mono">
-                                  {b.overs}-{b.runsConceded}-{b.wickets}
-                                  {isLast ? ' • Prev' : maxed ? ' • Max' : ''}
-                                </span>
-                              </button>
-                            );
-                          })}
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingEnd(null)}
+                                  className="text-[10px] text-slate-400 hover:text-white"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                              <div className="space-y-1 max-h-40 overflow-y-auto">
+                                {inn.bowlingCard.map((b) => {
+                                  const oversDone = Math.floor(b.ballsBowled / 6);
+                                  const remOvers = Math.max(0, 4 - oversDone);
+                                  const maxed = b.ballsBowled >= 24 || oversDone >= 4;
+                                  const isConsecutive =
+                                    editingEnd === activeEnd
+                                      ? inn.lastBowlerId === b.playerId
+                                      : isMidOver && inn.currentBowlerId === b.playerId;
+                                  const assignedHere =
+                                    (editingEnd === 1 ? inn.end1BowlerId : inn.end2BowlerId) === b.playerId;
+                                  const disabled = busy || maxed || isConsecutive;
+                                  return (
+                                    <button
+                                      key={b.playerId}
+                                      type="button"
+                                      disabled={disabled}
+                                      onClick={async () => {
+                                        const ok = await updateTactic({}, undefined, {
+                                          end: editingEnd,
+                                          bowlerId: b.playerId,
+                                        });
+                                        if (ok) setEditingEnd(null);
+                                      }}
+                                      className={`w-full flex items-center justify-between px-2 py-1.5 rounded text-left text-xs border transition ${
+                                        assignedHere
+                                          ? 'bg-amber-500/20 border-amber-500 text-amber-200'
+                                          : disabled
+                                            ? 'bg-slate-900/40 border-slate-800/50 text-slate-500 cursor-not-allowed'
+                                            : 'bg-slate-900 border-slate-800 hover:border-slate-600 text-slate-200'
+                                      }`}
+                                    >
+                                      <span className="truncate pr-2">
+                                        <span className="font-semibold">{b.name}</span>{' '}
+                                        <span className="text-[10px] text-slate-400">({b.bowlingStyle})</span>
+                                      </span>
+                                      <span className="shrink-0 text-[10px] font-mono">
+                                        {b.overs}-{b.runsConceded}-{b.wickets} ({b.economy.toFixed(1)}) •{' '}
+                                        {maxed ? '0 ov left' : isConsecutive ? 'Prev' : `${remOvers} ov left`}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
                         </div>
-                      </div>
-                    )}
+                      );
+                    })()}
                     {currentBowler && (
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-slate-300">Delivery Strategy</span>
@@ -624,7 +752,7 @@ export function MatchCentrePage() {
             <div className="flex gap-1.5 overflow-x-auto">
               {deliveries.slice(-12).map((d) => (
                 <span
-                  key={d.sequence}
+                  key={getStableDeliveryKey(d, match.matchId)}
                   className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
                     d.isWicket
                       ? 'bg-rose-500 text-white'
@@ -642,7 +770,7 @@ export function MatchCentrePage() {
           </div>
           <div className="space-y-1.5 max-h-48 overflow-y-auto">
             {[...deliveries].reverse().slice(0, 15).map((d) => (
-              <div key={d.sequence} className="text-xs py-1.5 border-b border-slate-800/60 flex gap-3">
+              <div key={getStableDeliveryKey(d, match.matchId)} className="text-xs py-1.5 border-b border-slate-800/60 flex gap-3">
                 <span className="font-mono text-amber-400 shrink-0">
                   {d.over}.{d.ballInOver}
                 </span>

@@ -222,6 +222,7 @@ export type DismissalType =
 export type ExtraType = 'Wide' | 'No-ball' | 'Bye' | 'Leg bye';
 
 export interface DeliveryRecord {
+  id?: string;
   sequence: number;
   inningsNumber: 1 | 2;
   over: number;
@@ -308,6 +309,10 @@ export interface InningsState {
   nonStrikerId: string | null;
   currentBowlerId: string | null;
   lastBowlerId: string | null;
+  end1BowlerId?: string | null;
+  end2BowlerId?: string | null;
+  activeBowlingEnd?: 1 | 2;
+  bowlerReplacementRequired?: boolean;
   battingCard: BattingScorecardRow[];
   bowlingCard: BowlingScorecardRow[];
   fallOfWickets: Array<{ wicket: number; score: number; over: string; playerName: string }>;
@@ -319,6 +324,7 @@ export interface InningsState {
 export type MatchDecisionReason =
   | 'PRE_INNINGS'
   | 'START_OF_OVER'
+  | 'SELECT_BOWLER'
   | 'WICKET_FALLEN'
   | 'STRATEGIC_TIMEOUT'
   | 'INNINGS_BREAK'

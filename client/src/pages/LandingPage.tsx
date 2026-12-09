@@ -76,7 +76,7 @@ export function LandingPage() {
 
           <div className="bg-[#111622] border border-slate-800 rounded-2xl p-5">
             <img
-              src="/assets/stadiums/night.svg"
+              src="/assets/stadiums/nightview.jpg"
               alt="Night Stadium"
               className="w-full h-44 object-cover rounded-xl mb-4 border border-slate-800"
             />

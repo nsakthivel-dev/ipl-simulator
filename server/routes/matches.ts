@@ -133,6 +133,7 @@ matchesRouter.get('/:fixtureId', requireAuth, async (req, res) => {
 matchesRouter.post('/:fixtureId/step', requireAuth, async (req, res) => {
   const schema = z.object({
     mode: z.enum(['ball', 'over', 'innings', 'full']),
+    operationId: z.string().min(4).max(128).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -143,7 +144,10 @@ matchesRouter.post('/:fixtureId/step', requireAuth, async (req, res) => {
   try {
     const fixtureId = String(req.params.fixtureId);
     await verifyCanControlMatch(fixtureId, req.user!.id);
-    const { state, newDeliveries } = await stepMatch(fixtureId, parsed.data.mode);
+    const operationId =
+      parsed.data.operationId ||
+      (typeof req.headers['x-idempotency-key'] === 'string' ? req.headers['x-idempotency-key'] : undefined);
+    const { state, newDeliveries } = await stepMatch(fixtureId, parsed.data.mode, operationId);
     const io = req.app.get('io');
     if (io) {
       io.to(`match:${fixtureId}`).emit('match:state', { state, newDeliveries });
@@ -167,6 +171,7 @@ matchesRouter.post('/:fixtureId/tactics', requireAuth, async (req, res) => {
       franchiseId,
       tactics: req.body.tactics || {},
       newBowlerId: req.body.newBowlerId,
+      endAssignment: req.body.endAssignment,
     });
     const io = req.app.get('io');
     if (io) {

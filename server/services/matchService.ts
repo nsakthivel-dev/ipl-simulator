@@ -36,6 +36,7 @@ import { getSquadPlayersForFranchise } from './leagueService.js';
 import { selectAIPlayingXI } from '../engine/aiManager.js';
 import { buildDefaultTactics } from '../engine/tactics.js';
 import { getMatchPhase, validateFieldPlacement } from '../engine/fielding.js';
+import { validateBowlerEligibility } from '../engine/bowlingEligibility.js';
 import {
   createInitialMatchState,
   createInningsState,
@@ -418,11 +419,28 @@ export async function startOrGetMatch(
   return { state, ctx };
 }
 
+const fixtureStepLocks = new Map<string, Promise<unknown>>();
+const stepOperationCache = new Map<string, { state: LiveMatchState; newDeliveries: DeliveryRecord[] }>();
+
+async function withFixtureStepLock<T>(fixtureId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = fixtureStepLocks.get(fixtureId) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  fixtureStepLocks.set(fixtureId, next);
+  try {
+    return await next;
+  } finally {
+    if (fixtureStepLocks.get(fixtureId) === next) {
+      fixtureStepLocks.delete(fixtureId);
+    }
+  }
+}
+
 export async function updateLiveTactics(params: {
   fixtureId: string;
   franchiseId: string;
   tactics: Partial<MatchTacticsPlan>;
   newBowlerId?: string;
+  endAssignment?: { end: 1 | 2; bowlerId: string };
 }) {
   const db = await getDb();
   const mRows = await db.select().from(matches).where(eq(matches.fixtureId, params.fixtureId));
@@ -485,24 +503,58 @@ export async function updateLiveTactics(params: {
     throw new Error('Franchise is not part of this match');
   }
 
-  if (params.newBowlerId) {
+  const activeEnd: 1 | 2 = inn.activeBowlingEnd ?? (currentOver % 2 === 0 ? 1 : 2);
+  inn.activeBowlingEnd = activeEnd;
+
+  if (params.endAssignment) {
+    if (inn.bowlingFranchiseId !== params.franchiseId) {
+      throw new Error('Only the bowling team can change end bowler assignments.');
+    }
+    const { end, bowlerId } = params.endAssignment;
+    const isTargetingActiveEnd = end === activeEnd;
+    if (isTargetingActiveEnd && inn.legalBalls % 6 !== 0) {
+      throw new Error('Cannot change the active end bowler in the middle of an over.');
+    }
+
+    const check = validateBowlerEligibility(state, inn, bowlerId, currentOver, { rules });
+    // If targeting the inactive end mid-over, consecutive-over check doesn't block next over's end
+    const midOverInactiveCheck =
+      !isTargetingActiveEnd && inn.legalBalls % 6 !== 0
+        ? validateBowlerEligibility(
+            state,
+            { ...inn, lastBowlerId: inn.currentBowlerId },
+            bowlerId,
+            currentOver + 1,
+            { rules }
+          )
+        : check;
+
+    if (!midOverInactiveCheck.eligible) {
+      throw new Error(midOverInactiveCheck.reason || 'Selected bowler is not eligible.');
+    }
+
+    if (end === 1) inn.end1BowlerId = bowlerId;
+    else inn.end2BowlerId = bowlerId;
+
+    if (isTargetingActiveEnd && inn.legalBalls % 6 === 0) {
+      inn.currentBowlerId = bowlerId;
+      inn.bowlerReplacementRequired = false;
+    }
+  } else if (params.newBowlerId) {
     if (inn.bowlingFranchiseId !== params.franchiseId) {
       throw new Error('Only the bowling team can change the bowler.');
     }
     if (inn.legalBalls % 6 !== 0) {
       throw new Error('Cannot change bowler in the middle of an over.');
     }
-    if (inn.lastBowlerId === params.newBowlerId) {
-      throw new Error('The same bowler cannot bowl consecutive overs.');
-    }
-    const card = inn.bowlingCard.find((b) => b.playerId === params.newBowlerId);
-    if (!card) {
-      throw new Error('Selected bowler is not an eligible bowling option in the Playing XI.');
-    }
-    if (Math.floor(card.ballsBowled / 6) >= rules.maxOversPerBowler) {
-      throw new Error(`Bowler has already completed the maximum ${rules.maxOversPerBowler} overs.`);
+    const check = validateBowlerEligibility(state, inn, params.newBowlerId, currentOver, { rules });
+    if (!check.eligible) {
+      throw new Error(check.reason || 'Selected bowler is not eligible.');
     }
     inn.currentBowlerId = params.newBowlerId;
+    if (activeEnd === 1) inn.end1BowlerId = params.newBowlerId;
+    else inn.end2BowlerId = params.newBowlerId;
+    inn.bowlerReplacementRequired = false;
   }
 
   await db
@@ -515,87 +567,103 @@ export async function updateLiveTactics(params: {
 
 export async function stepMatch(
   fixtureId: string,
-  mode: 'ball' | 'over' | 'innings' | 'full'
+  mode: 'ball' | 'over' | 'innings' | 'full',
+  operationId?: string
 ): Promise<{ state: LiveMatchState; newDeliveries: DeliveryRecord[] }> {
-  const { state, ctx } = await startOrGetMatch(fixtureId);
-  if (state.status === 'completed') {
-    return { state, newDeliveries: [] };
-  }
+  return withFixtureStepLock(fixtureId, async () => {
+    const opKey = operationId ? `${fixtureId}:${operationId}` : null;
+    if (opKey && stepOperationCache.has(opKey)) {
+      return stepOperationCache.get(opKey)!;
+    }
 
-  let nextState: LiveMatchState;
-  let newDeliveries: DeliveryRecord[] = [];
+    const { state, ctx } = await startOrGetMatch(fixtureId);
+    if (state.status === 'completed') {
+      return { state, newDeliveries: [] };
+    }
 
-  if (mode === 'ball') {
-    const res = simulateNextBall(state, ctx);
-    nextState = res.state;
-    newDeliveries = [res.delivery];
-  } else if (mode === 'over') {
-    const res = simulateOver(state, ctx);
-    nextState = res.state;
-    newDeliveries = res.deliveries;
-  } else if (mode === 'innings') {
-    const res = simulateInnings(state, ctx);
-    nextState = res.state;
-    newDeliveries = res.deliveries;
-  } else {
-    const res = simulateFullMatch(state, ctx);
-    nextState = res.state;
-    newDeliveries = res.deliveries;
-  }
+    let nextState: LiveMatchState;
+    let newDeliveries: DeliveryRecord[] = [];
 
-  const db = await getDb();
-  // Persist deliveries idempotently in a single batch
-  if (newDeliveries.length > 0) {
+    if (mode === 'ball') {
+      const res = simulateNextBall(state, ctx);
+      nextState = res.state;
+      newDeliveries = [res.delivery];
+    } else if (mode === 'over') {
+      const res = simulateOver(state, ctx);
+      nextState = res.state;
+      newDeliveries = res.deliveries;
+    } else if (mode === 'innings') {
+      const res = simulateInnings(state, ctx);
+      nextState = res.state;
+      newDeliveries = res.deliveries;
+    } else {
+      const res = simulateFullMatch(state, ctx);
+      nextState = res.state;
+      newDeliveries = res.deliveries;
+    }
+
+    const db = await getDb();
+    // Persist deliveries idempotently in a single batch using stable delivery IDs
+    if (newDeliveries.length > 0) {
+      await db
+        .insert(deliveries)
+        .values(
+          newDeliveries.map((d) => ({
+            id: d.id || `del_${nextState.matchId}_${d.inningsNumber}_${d.sequence}`,
+            matchId: nextState.matchId,
+            inningsNumber: d.inningsNumber,
+            sequence: d.sequence,
+            over: d.over,
+            ballInOver: d.ballInOver,
+            legalBallNumber: d.legalBallNumber,
+            bowlerId: d.bowlerId,
+            strikerId: d.strikerId,
+            nonStrikerId: d.nonStrikerId,
+            runsBatter: d.runsBatter,
+            runsExtras: d.runsExtras,
+            extraType: d.extraType,
+            isLegal: d.isLegal,
+            isFour: d.isFour,
+            isSix: d.isSix,
+            isWicket: d.isWicket,
+            dismissalType: d.dismissalType,
+            dismissedPlayerId: d.dismissedPlayerId,
+            fielderId: d.fielderId,
+            commentary: d.commentary,
+            totalRunsAfter: d.totalRunsAfter,
+            wicketsAfter: d.wicketsAfter,
+          }))
+        )
+        .onConflictDoNothing();
+    }
+
     await db
-      .insert(deliveries)
-      .values(
-        newDeliveries.map((d) => ({
-          id: `del_${nextState.matchId}_${d.sequence}`,
-          matchId: nextState.matchId,
-          inningsNumber: d.inningsNumber,
-          sequence: d.sequence,
-          over: d.over,
-          ballInOver: d.ballInOver,
-          legalBallNumber: d.legalBallNumber,
-          bowlerId: d.bowlerId,
-          strikerId: d.strikerId,
-          nonStrikerId: d.nonStrikerId,
-          runsBatter: d.runsBatter,
-          runsExtras: d.runsExtras,
-          extraType: d.extraType,
-          isLegal: d.isLegal,
-          isFour: d.isFour,
-          isSix: d.isSix,
-          isWicket: d.isWicket,
-          dismissalType: d.dismissalType,
-          dismissedPlayerId: d.dismissedPlayerId,
-          fielderId: d.fielderId,
-          commentary: d.commentary,
-          totalRunsAfter: d.totalRunsAfter,
-          wicketsAfter: d.wicketsAfter,
-        }))
-      )
-      .onConflictDoNothing();
-  }
+      .update(matches)
+      .set({
+        currentInnings: nextState.currentInnings,
+        status: nextState.status,
+        winnerFranchiseId: nextState.winnerFranchiseId,
+        marginText: nextState.marginText,
+        playerOfTheMatchId: nextState.playerOfTheMatchId,
+        stateSnapshot: nextState as unknown as Record<string, unknown>,
+        ...(nextState.status === 'completed' ? { completedAt: new Date() } : {}),
+      })
+      .where(eq(matches.id, nextState.matchId));
 
-  await db
-    .update(matches)
-    .set({
-      currentInnings: nextState.currentInnings,
-      status: nextState.status,
-      winnerFranchiseId: nextState.winnerFranchiseId,
-      marginText: nextState.marginText,
-      playerOfTheMatchId: nextState.playerOfTheMatchId,
-      stateSnapshot: nextState as unknown as Record<string, unknown>,
-      ...(nextState.status === 'completed' ? { completedAt: new Date() } : {}),
-    })
-    .where(eq(matches.id, nextState.matchId));
+    if (nextState.status === 'completed') {
+      await finalizeCompletedMatch(nextState, ctx);
+    }
 
-  if (nextState.status === 'completed') {
-    await finalizeCompletedMatch(nextState, ctx);
-  }
-
-  return { state: nextState, newDeliveries };
+    const result = { state: nextState, newDeliveries };
+    if (opKey) {
+      stepOperationCache.set(opKey, result);
+      if (stepOperationCache.size > 200) {
+        const oldestKey = stepOperationCache.keys().next().value;
+        if (oldestKey) stepOperationCache.delete(oldestKey);
+      }
+    }
+    return result;
+  });
 }
 
 async function finalizeCompletedMatch(state: LiveMatchState, ctx: MatchEngineContext) {
