@@ -22,25 +22,30 @@ const MIME_BY_EXT: Record<string, string> = {
 
 function collectAssets(publicAssetsDir: string): AssetFile[] {
   const out: AssetFile[] = [];
-  if (!fs.existsSync(publicAssetsDir)) return out;
+  const rootDir = path.resolve(publicAssetsDir);
+  if (!fs.existsSync(rootDir)) return out;
 
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
+      const safeName = path.basename(entry.name);
+      if (!safeName || safeName === '.' || safeName === '..') continue;
+      const full = path.resolve(dir, safeName);
+      if (!full.startsWith(rootDir + path.sep)) continue;
+
       if (entry.isDirectory()) {
         walk(full);
       } else if (entry.isFile()) {
-        const rel = path.relative(publicAssetsDir, full).split(path.sep).join('/');
+        const rel = path.relative(rootDir, full).split(path.sep).join('/');
         out.push({
           assetPath: `/assets/${rel}`,
           diskPath: full,
-          ext: path.extname(entry.name).toLowerCase(),
+          ext: path.extname(safeName).toLowerCase(),
           originalSize: fs.statSync(full).size,
         });
       }
     }
   };
-  walk(publicAssetsDir);
+  walk(rootDir);
   return out;
 }
 
@@ -150,9 +155,10 @@ async function main() {
 
   if (dryRun) return;
 
+  const isLocalDb = databaseUrl!.includes('localhost') || databaseUrl!.includes('127.0.0.1');
   const pool = new pg.Pool({
     connectionString: databaseUrl,
-    ssl: databaseUrl!.includes('localhost') || databaseUrl!.includes('127.0.0.1') ? false : { rejectUnauthorized: false },
+    ssl: isLocalDb ? false : true,
   });
 
   try {
