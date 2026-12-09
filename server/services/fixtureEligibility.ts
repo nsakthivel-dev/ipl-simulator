@@ -178,6 +178,19 @@ export async function syncLeagueFixturesControl(leagueId: string) {
   }
 }
 
+export async function getNextUnlockableFixtureId(leagueId: string): Promise<string | null> {
+  const db = await getDb();
+  const allFx = await db
+    .select()
+    .from(fixtures)
+    .where(eq(fixtures.leagueId, leagueId))
+    .orderBy(asc(fixtures.matchNumber));
+  const next = allFx.find(
+    (fx) => normalizeStatus(fx.status) !== 'COMPLETED' && Boolean(fx.homeFranchiseId && fx.awayFranchiseId)
+  );
+  return next?.id ?? null;
+}
+
 export async function enrichFixturesWithWaitingInfo(leagueId: string) {
   const db = await getDb();
   await syncLeagueFixturesControl(leagueId);
@@ -196,6 +209,10 @@ export async function enrichFixturesWithWaitingInfo(leagueId: string) {
     xiByFixture.get(xi.fixtureId)!.add(xi.franchiseId);
   }
 
+  const nextUnlockable = allFx.find(
+    (fx) => normalizeStatus(fx.status) !== 'COMPLETED' && Boolean(fx.homeFranchiseId && fx.awayFranchiseId)
+  );
+
   return allFx.map((fx) => {
     const homeCtrl = fx.homeFranchiseId ? controlMap.get(fx.homeFranchiseId) : undefined;
     const awayCtrl = fx.awayFranchiseId ? controlMap.get(fx.awayFranchiseId) : undefined;
@@ -211,6 +228,11 @@ export async function enrichFixturesWithWaitingInfo(leagueId: string) {
 
     const involvesHuman = fx.homeControlType === 'HUMAN' || fx.awayControlType === 'HUMAN';
     const isHumanVsHuman = fx.homeControlType === 'HUMAN' && fx.awayControlType === 'HUMAN';
+    const normStatus = normalizeStatus(fx.status);
+    const isCompleted = normStatus === 'COMPLETED';
+    const isNextFixture = !isCompleted && fx.id === nextUnlockable?.id;
+    const isLocked = !isCompleted && !isNextFixture;
+    const isAiOnly = !involvesHuman && Boolean(fx.homeFranchiseId && fx.awayFranchiseId);
 
     return {
       ...fx,
@@ -218,7 +240,11 @@ export async function enrichFixturesWithWaitingInfo(leagueId: string) {
       awayManagerName: awayCtrl?.managerName ?? 'AI',
       involvesHuman,
       isHumanVsHuman,
-      eligibleForAISim: !involvesHuman && fx.status !== 'COMPLETED' && Boolean(fx.homeFranchiseId && fx.awayFranchiseId),
+      isAiOnly,
+      isNextFixture,
+      isLocked,
+      canSimulateNow: isNextFixture && isAiOnly,
+      eligibleForAISim: !isCompleted && isAiOnly,
       waitingForManagers,
       bothHumansSubmitted: isHumanVsHuman
         ? Boolean(fx.homeFranchiseId && fx.awayFranchiseId && confirmedSet.has(fx.homeFranchiseId) && confirmedSet.has(fx.awayFranchiseId))

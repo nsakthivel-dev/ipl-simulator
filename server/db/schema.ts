@@ -212,11 +212,35 @@ export const squadPlayers = pgTable(
     isSubstitute: boolean('is_substitute').notNull().default(false),
     fitness: integer('fitness').notNull().default(95),
     form: integer('form').notNull().default(70),
+    previousForm: integer('previous_form').notNull().default(70),
+    formTrend: text('form_trend').notNull().default('stable'),
+    workload: integer('workload').notNull().default(0),
+    recentPerformances: jsonb('recent_performances')
+      .$type<Array<{ fixtureId: string; runs: number; balls: number; wickets: number; economy: number; formDelta: number; formAfter: number }>>()
+      .notNull()
+      .default([]),
+    trainingFocus: jsonb('training_focus')
+      .$type<{ fixtureId: string; category: 'batting' | 'bowling'; programme: string; programmeLabel: string; bonusSkill: string; effectiveness: number } | null>(),
     confidence: integer('confidence').notNull().default(75),
     injuredUntilMatch: integer('injured_until_match').notNull().default(0),
     injuryDescription: text('injury_description'),
   },
   (table) => [uniqueIndex('uq_squad_player').on(table.squadId, table.playerId)]
+);
+
+export const trainingSessions = pgTable(
+  'training_sessions',
+  {
+    id: text('id').primaryKey(),
+    leagueId: text('league_id').notNull().references(() => leagues.id, { onDelete: 'cascade' }),
+    fixtureId: text('fixture_id').notNull().references(() => fixtures.id, { onDelete: 'cascade' }),
+    franchiseId: text('franchise_id').notNull().references(() => franchises.id),
+    selections: jsonb('selections')
+      .$type<Array<{ playerId: string; category: 'batting' | 'bowling'; programme: string; formDelta: number; workloadAfter: number; effectiveness: number }>>()
+      .notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('uq_training_session_fixture_franchise').on(table.fixtureId, table.franchiseId)]
 );
 
 // 6. Fixtures & Match Conditions

@@ -81,6 +81,11 @@ export interface PlayerSummary {
   attributes: PlayerAttributes;
   fitness: number;
   form: number;
+  previousForm?: number;
+  formTrend?: 'rising' | 'stable' | 'declining';
+  workload?: number;
+  recentPerformances?: import('./formAndTraining.js').FormPerformanceEntry[];
+  trainingFocus?: import('./formAndTraining.js').PlayerTrainingFocus | null;
   confidence: number;
   injuredUntilMatch?: number;
   injuryDescription?: string | null;

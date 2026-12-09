@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
-import { FastForward, Trophy, Award, Play, ShieldAlert, Cpu, Clock } from 'lucide-react';
+import { FastForward, Trophy, Award, Play, ShieldAlert, Cpu, Clock, Lock } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { PlayerAvatar, TeamLogo } from '../components/AssetImages';
 import { apiFetch } from '../lib/api';
@@ -113,7 +113,7 @@ export function FixturesPage() {
   }
 
   const allFixtures = overview.fixtures || [];
-  const eligibleAICount = allFixtures.filter((fx: any) => fx.eligibleForAISim).length;
+  const eligibleAICount = allFixtures.filter((fx: any) => fx.canSimulateNow || fx.eligibleForAISim).length;
   const myNextFixture = allFixtures.find(
     (fx: any) =>
       String(fx.status).toUpperCase() !== 'COMPLETED' &&
@@ -169,18 +169,27 @@ export function FixturesPage() {
               </span>
             </div>
             <div className="flex gap-2">
-              <Link
-                to={`/league/${leagueId}/match/${myNextFixture.id}/prep`}
-                className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-white font-semibold"
-              >
-                Prep
-              </Link>
-              <Link
-                to={`/league/${leagueId}/match/${myNextFixture.id}`}
-                className="px-3 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold"
-              >
-                Play Match
-              </Link>
+              {myNextFixture.isNextFixture ? (
+                <>
+                  <Link
+                    to={`/league/${leagueId}/match/${myNextFixture.id}/prep`}
+                    className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-white font-semibold"
+                  >
+                    Prep
+                  </Link>
+                  <Link
+                    to={`/league/${leagueId}/match/${myNextFixture.id}`}
+                    className="px-3 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold"
+                  >
+                    Play Match
+                  </Link>
+                </>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800/80 text-slate-300 font-semibold">
+                  <Lock className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Locked until earlier fixtures complete</span>
+                </span>
+              )}
             </div>
           </div>
         )}
@@ -236,12 +245,20 @@ export function FixturesPage() {
                     className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase shrink-0 ${
                       isCompleted
                         ? 'bg-emerald-500/15 text-emerald-300'
-                        : fx.involvesHuman
-                          ? 'bg-sky-500/15 text-sky-300'
-                          : 'bg-slate-800 text-slate-300'
+                        : fx.isLocked
+                          ? 'bg-slate-800/90 text-slate-400'
+                          : fx.involvesHuman
+                            ? 'bg-amber-500/20 text-amber-300'
+                            : 'bg-sky-500/15 text-sky-300'
                     }`}
                   >
-                    {statusUpper.replace(/_/g, ' ')}
+                    {isCompleted
+                      ? 'COMPLETED'
+                      : fx.isLocked
+                        ? 'LOCKED'
+                        : fx.isAiOnly
+                          ? 'AVAILABLE (AI)'
+                          : 'AVAILABLE'}
                   </span>
                 </div>
 
@@ -286,14 +303,13 @@ export function FixturesPage() {
                       View Result &amp; Scorecard
                     </Link>
                   </div>
-                ) : fx.eligibleForAISim ? (
+                ) : fx.isLocked ? (
+                  <div className="flex items-center gap-1.5 py-1.5 px-2.5 rounded bg-slate-900/80 border border-slate-800 text-[11px] text-slate-400">
+                    <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <span>Locked — Complete earlier scheduled match first</span>
+                  </div>
+                ) : fx.canSimulateNow ? (
                   <div className="flex gap-2">
-                    <Link
-                      to={`/league/${leagueId}/match/${fx.id}/prep`}
-                      className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300"
-                    >
-                      Prep
-                    </Link>
                     <button
                       onClick={() => handleSimSingleAI(fx.id)}
                       disabled={simmingMode !== 'none'}
@@ -305,7 +321,7 @@ export function FixturesPage() {
                   </div>
                 ) : (
                   <div className="flex gap-2">
-                    {fx.status === 'SCHEDULED' ? (
+                    {fx.status === 'SCHEDULED' || fx.status === 'AWAITING_HUMAN' ? (
                       <Link
                         to={`/league/${leagueId}/match/${fx.id}/prep`}
                         className="flex-1 text-center py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-xs font-bold text-slate-950"

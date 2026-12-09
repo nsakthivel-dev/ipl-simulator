@@ -52,10 +52,13 @@ import { generateDeterministicConditions } from '../engine/conditions.js';
 import { SeededRNG } from '../engine/rng.js';
 import {
   buildControlMap,
+  getNextUnlockableFixtureId,
   normalizeStatus,
   syncLeagueFixturesControl,
   withLeagueSimulationLock,
 } from './fixtureEligibility.js';
+import { computePostMatchFormDelta } from '../../shared/formAndTraining.js';
+import { runAITrainingForFixture } from './trainingService.js';
 
 async function buildTeamSetup(
   leagueId: string,
@@ -904,6 +907,109 @@ async function finalizeCompletedMatch(state: LiveMatchState, ctx: MatchEngineCon
       .where(eq(playerSeasonStats.id, st.id));
   }
 
+  const totalInnRuns = inningsList.reduce((s, i) => s + i.runs, 0);
+  const totalInnBalls = inningsList.reduce((s, i) => s + Math.max(1, i.legalBalls), 0);
+  const matchRunRate = (totalInnRuns * 6) / Math.max(1, totalInnBalls);
+
+  const playerRoleMap = new Map<string, string>();
+  for (const p of [...ctx.homeSetup.xiPlayers, ...ctx.awaySetup.xiPlayers]) {
+    playerRoleMap.set(p.id, p.role);
+  }
+
+  const sqRowsForMatch = await db
+    .select()
+    .from(squads)
+    .where(eq(squads.leagueId, fx.leagueId));
+  const matchSquadIds = sqRowsForMatch
+    .filter((s) => s.franchiseId === fx.homeFranchiseId || s.franchiseId === fx.awayFranchiseId)
+    .map((s) => s.id);
+
+  for (const sqId of matchSquadIds) {
+    const spRows = await db
+      .select()
+      .from(squadPlayers)
+      .where(eq(squadPlayers.squadId, sqId));
+
+    for (const sp of spRows) {
+      if (playedIds.has(sp.playerId)) {
+        let batRuns = 0;
+        let batBalls = 0;
+        let bat4 = 0;
+        let bat6 = 0;
+        let batNotOut = false;
+        let teamRuns = 160;
+        let bowlBalls = 0;
+        let bowlRuns = 0;
+        let bowlWkts = 0;
+
+        for (const inn of inningsList) {
+          const bRow = inn.battingCard.find((r) => r.playerId === sp.playerId);
+          if (bRow && (bRow.balls > 0 || bRow.isOut)) {
+            batRuns += bRow.runs;
+            batBalls += bRow.balls;
+            bat4 += bRow.fours;
+            bat6 += bRow.sixes;
+            teamRuns = Math.max(1, inn.runs);
+            if (!bRow.isOut) batNotOut = true;
+          }
+          const bwRow = inn.bowlingCard.find((r) => r.playerId === sp.playerId);
+          if (bwRow && bwRow.ballsBowled > 0) {
+            bowlBalls += bwRow.ballsBowled;
+            bowlRuns += bwRow.runsConceded;
+            bowlWkts += bwRow.wickets;
+          }
+        }
+
+        const econ = bowlBalls > 0 ? Number(((bowlRuns * 6) / bowlBalls).toFixed(2)) : 0;
+        const formUpdate = computePostMatchFormDelta({
+          role: playerRoleMap.get(sp.playerId) || 'Batter',
+          currentForm: sp.form,
+          batting:
+            batBalls > 0 || batRuns > 0
+              ? { runs: batRuns, balls: batBalls, fours: bat4, sixes: bat6, isOut: !batNotOut, teamRuns }
+              : undefined,
+          bowling:
+            bowlBalls > 0
+              ? { ballsBowled: bowlBalls, wickets: bowlWkts, runsConceded: bowlRuns, economy: econ, matchRunRate }
+              : undefined,
+        });
+
+        const history = Array.isArray(sp.recentPerformances) ? [...sp.recentPerformances] : [];
+        history.push({
+          fixtureId: fx.id,
+          runs: batRuns,
+          balls: batBalls,
+          wickets: bowlWkts,
+          economy: econ,
+          formDelta: formUpdate.formDelta,
+          formAfter: formUpdate.newForm,
+        });
+
+        await db
+          .update(squadPlayers)
+          .set({
+            previousForm: sp.form,
+            form: formUpdate.newForm,
+            formTrend: formUpdate.trend,
+            recentPerformances: history.slice(-8),
+            trainingFocus:
+              sp.trainingFocus && sp.trainingFocus.fixtureId === fx.id ? null : sp.trainingFocus,
+          })
+          .where(eq(squadPlayers.id, sp.id));
+      } else {
+        // Non-playing squad members recover workload naturally
+        const nextWorkload = Math.max(0, (sp.workload ?? 0) - 10);
+        const clearFocus = sp.trainingFocus && sp.trainingFocus.fixtureId === fx.id ? null : sp.trainingFocus;
+        if (nextWorkload !== (sp.workload ?? 0) || clearFocus !== sp.trainingFocus) {
+          await db
+            .update(squadPlayers)
+            .set({ workload: nextWorkload, trainingFocus: clearFocus })
+            .where(eq(squadPlayers.id, sp.id));
+        }
+      }
+    }
+  }
+
   // Update League match counter & check playoffs / tournament completion
   await advanceTournamentProgression(fx.leagueId, {
     ...fx,
@@ -1222,6 +1328,8 @@ export async function simulateToUserNextMatch(
         continue;
       }
 
+      await runAITrainingForFixture(leagueId, fx.id, fx.homeFranchiseId!);
+      await runAITrainingForFixture(leagueId, fx.id, fx.awayFranchiseId!);
       const res = await stepMatch(fx.id, 'full');
       summary.push({
         fixtureId: fx.id,
@@ -1275,6 +1383,8 @@ export async function simulateAllAvailableAIMatches(
       if (!nextEligibleAI) break;
 
       simulatedIds.add(nextEligibleAI.id);
+      await runAITrainingForFixture(leagueId, nextEligibleAI.id, nextEligibleAI.homeFranchiseId!);
+      await runAITrainingForFixture(leagueId, nextEligibleAI.id, nextEligibleAI.awayFranchiseId!);
       const res = await stepMatch(nextEligibleAI.id, 'full');
       summary.push({
         fixtureId: nextEligibleAI.id,
@@ -1328,6 +1438,15 @@ export async function simulateSingleAIFixture(
       throw err;
     }
 
+    const nextUnlockableId = await getNextUnlockableFixtureId(leagueId);
+    if (nextUnlockableId && fx.id !== nextUnlockableId) {
+      const err = new Error('Fixture is locked until earlier scheduled matches are completed');
+      (err as any).status = 409;
+      throw err;
+    }
+
+    await runAITrainingForFixture(leagueId, fx.id, fx.homeFranchiseId);
+    await runAITrainingForFixture(leagueId, fx.id, fx.awayFranchiseId);
     return stepMatch(fixtureId, 'full');
   });
 }

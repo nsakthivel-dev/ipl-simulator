@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { ArrowUp, ArrowDown, CheckCircle2, AlertTriangle, Sparkles, Zap, Shield } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { PlayerAvatar } from '../components/AssetImages';
+import { FormBadge } from '../components/TrainingCentrePanel';
 import { apiFetch } from '../lib/api';
 import { getPlayerIntelligence, getTraitDescription } from '@shared/playerIntelligence';
 
@@ -93,6 +94,10 @@ export function SquadPage() {
                   <div className="bg-slate-900 px-1.5 py-0.5 rounded text-center">BAT {p.battingRating}</div>
                   <div className="bg-slate-900 px-1.5 py-0.5 rounded text-center">BWL {p.bowlingRating}</div>
                   <div className="bg-slate-900 px-1.5 py-0.5 rounded text-center">FIT {p.fitness}%</div>
+                </div>
+                <div className="mt-1.5 flex items-center justify-between gap-1">
+                  <FormBadge form={p.form ?? 70} trend={p.formTrend} />
+                  <span className="text-[10px] text-slate-400 tabular-nums">WL {p.workload ?? 0}%</span>
                 </div>
               </div>
             </Link>

@@ -19,6 +19,7 @@ import type {
 } from '../../shared/types.js';
 import { DEFAULT_COMPETITION_RULES } from '../../shared/types.js';
 import { FRANCHISE_BY_ID } from '../../shared/franchises.js';
+import { getFormSkillMultiplier } from '../../shared/formAndTraining.js';
 import { evaluatePlayerOfTheMatch } from '../../shared/playerOfTheMatch.js';
 import { SeededRNG } from './rng.js';
 import { evaluateConditionMultipliers } from './conditions.js';
@@ -464,15 +465,43 @@ export function simulateNextBall(
       ? striker.attributes.againstSpin
       : striker.battingRating;
 
-  const batterFormMod = 0.88 + (striker.form / 100) * 0.24;
+  const batterFormMod = getFormSkillMultiplier(striker.form);
   const batterFitMod = 0.9 + (striker.fitness / 100) * 0.14;
   const bowlerRow = innings.bowlingCard.find((b) => b.playerId === bowler.id)!;
   const bowlerFatigue = Math.max(0.84, 1 - (bowlerRow.ballsBowled / 24) * 0.08 * (100 / Math.max(50, bowler.attributes.stamina)));
-  const bowlerFormMod = 0.88 + (bowler.form / 100) * 0.24;
+  const bowlerFormMod = getFormSkillMultiplier(bowler.form);
+
+  const overIndex = Math.floor(innings.legalBalls / 6);
+  let batterTrainMod = 1.0;
+  if (striker.trainingFocus && striker.trainingFocus.fixtureId === state.fixtureId && striker.trainingFocus.category === 'batting') {
+    const prog = striker.trainingFocus.programme;
+    const contextMatch =
+      (prog === 'spin_practice' && isSpin) ||
+      (prog === 'pace_practice' && isPace) ||
+      (prog === 'finishing_practice' && overIndex >= 15) ||
+      prog === 'power_hitting' ||
+      prog === 'batting_technique' ||
+      prog === 'strike_rotation';
+    batterTrainMod = contextMatch ? 1 + 0.04 * Math.min(1.5, striker.trainingFocus.effectiveness) : 1.02;
+  }
+
+  let bowlerTrainMod = 1.0;
+  if (bowler.trainingFocus && bowler.trainingFocus.fixtureId === state.fixtureId && bowler.trainingFocus.category === 'bowling') {
+    const prog = bowler.trainingFocus.programme;
+    const contextMatch =
+      (prog === 'powerplay_bowling' && overIndex < 6) ||
+      (prog === 'death_bowling' && overIndex >= 15) ||
+      (prog === 'spin_control' && isSpin) ||
+      prog === 'yorker_practice' ||
+      prog === 'line_length' ||
+      prog === 'variation_training';
+    bowlerTrainMod = contextMatch ? 1 + 0.04 * Math.min(1.5, bowler.trainingFocus.effectiveness) : 1.02;
+  }
 
   const batEffective =
     ((striker.battingRating * 0.6 + batterVsType * 0.4) / 75) *
     batterFormMod *
+    batterTrainMod *
     batterFitMod *
     condMods.battingEase;
   const pitchBowlAssist = isPace
@@ -480,7 +509,7 @@ export function simulateNextBall(
     : isSpin
       ? condMods.spinAssistance
       : 1.0;
-  const bowlEffective = ((bowler.bowlingRating / 75) * bowlerFormMod * bowlerFatigue) * pitchBowlAssist;
+  const bowlEffective = ((bowler.bowlingRating / 75) * bowlerFormMod * bowlerTrainMod * bowlerFatigue) * pitchBowlAssist;
 
   // Chase pressure
   let pressureWicketMod = 1.0;

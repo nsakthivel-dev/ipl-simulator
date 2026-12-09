@@ -169,6 +169,12 @@ CREATE TABLE IF NOT EXISTS squad_players (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_squad_player ON squad_players(squad_id, player_id);
 
+ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS previous_form INTEGER NOT NULL DEFAULT 70;
+ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS form_trend TEXT NOT NULL DEFAULT 'stable';
+ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS workload INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS recent_performances JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS training_focus JSONB;
+
 CREATE TABLE IF NOT EXISTS fixtures (
   id TEXT PRIMARY KEY,
   league_id TEXT NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
@@ -191,6 +197,15 @@ CREATE TABLE IF NOT EXISTS fixtures (
   scheduled_label TEXT NOT NULL,
   completed_at TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS training_sessions (
+  id TEXT PRIMARY KEY,
+  league_id TEXT NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
+  fixture_id TEXT NOT NULL REFERENCES fixtures(id) ON DELETE CASCADE,
+  franchise_id TEXT NOT NULL REFERENCES franchises(id),
+  selections JSONB NOT NULL,
+  created_at TIMESTAMP DEFAULT NOW() NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_training_session_fixture_franchise ON training_sessions(fixture_id, franchise_id);
 ALTER TABLE fixtures ADD COLUMN IF NOT EXISTS round_number INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE fixtures ADD COLUMN IF NOT EXISTS home_control_type TEXT NOT NULL DEFAULT 'AI';
 ALTER TABLE fixtures ADD COLUMN IF NOT EXISTS away_control_type TEXT NOT NULL DEFAULT 'AI';

@@ -38,6 +38,16 @@ import {
   simulateToUserNextMatch,
 } from '../services/matchService.js';
 import { enrichFixturesWithWaitingInfo } from '../services/fixtureEligibility.js';
+import {
+  applyTrainingSession,
+  getTrainingSessionForFixture,
+} from '../services/trainingService.js';
+import {
+  BATTING_PROGRAMMES,
+  BOWLING_PROGRAMMES,
+  MAX_TRAINING_BATTERS,
+  MAX_TRAINING_BOWLERS,
+} from '../../shared/formAndTraining.js';
 
 export const leaguesRouter = Router();
 
@@ -449,6 +459,72 @@ leaguesRouter.post('/:leagueId/fixtures/:fixtureId/prep/pitch', requireAuth, asy
   }
   const updated = await db.select().from(matchConditions).where(eq(matchConditions.fixtureId, fx.id));
   res.json({ conditions: updated[0], pitchPermission: permission });
+});
+
+leaguesRouter.get('/:leagueId/fixtures/:fixtureId/training', requireAuth, async (req, res) => {
+  const leagueId = String(req.params.leagueId);
+  const fixtureId = String(req.params.fixtureId);
+  const db = await getDb();
+  const myParts = await db
+    .select()
+    .from(leagueParticipants)
+    .where(and(eq(leagueParticipants.leagueId, leagueId), eq(leagueParticipants.userId, req.user!.id)));
+  const myFranchiseId = myParts[0]?.franchiseId;
+  if (!myFranchiseId) {
+    return res.status(403).json({ error: 'Not a manager in this league' });
+  }
+  const session = await getTrainingSessionForFixture({
+    leagueId,
+    fixtureId,
+    franchiseId: myFranchiseId,
+  });
+  res.json({
+    session,
+    maxBatters: MAX_TRAINING_BATTERS,
+    maxBowlers: MAX_TRAINING_BOWLERS,
+    battingProgrammes: BATTING_PROGRAMMES,
+    bowlingProgrammes: BOWLING_PROGRAMMES,
+  });
+});
+
+leaguesRouter.post('/:leagueId/fixtures/:fixtureId/training', requireAuth, async (req, res) => {
+  const leagueId = String(req.params.leagueId);
+  const fixtureId = String(req.params.fixtureId);
+  const db = await getDb();
+  const myParts = await db
+    .select()
+    .from(leagueParticipants)
+    .where(and(eq(leagueParticipants.leagueId, leagueId), eq(leagueParticipants.userId, req.user!.id)));
+  const myFranchiseId = myParts[0]?.franchiseId;
+  if (!myFranchiseId) {
+    return res.status(403).json({ error: 'Not a manager in this league' });
+  }
+
+  const schema = z.object({
+    selections: z.array(
+      z.object({
+        playerId: z.string().min(1),
+        category: z.enum(['batting', 'bowling']),
+        programme: z.string().min(1),
+      })
+    ),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid training selection payload' });
+  }
+
+  try {
+    const result = await applyTrainingSession({
+      leagueId,
+      fixtureId,
+      franchiseId: myFranchiseId,
+      selections: parsed.data.selections,
+    });
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Failed to apply training session' });
+  }
 });
 
 leaguesRouter.post('/:leagueId/simulate-to-next', requireAuth, async (req, res) => {
