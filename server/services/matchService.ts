@@ -962,7 +962,7 @@ async function advanceTournamentProgression(leagueId: string, completedFixture: 
       stage: 'qualifier2',
       homeFranchiseId: q1Loser,
       awayFranchiseId: elimWinner,
-      venue: 'Sabarmati Grand Bowl',
+      venue: 'Narmada Motera Stadium',
       status: 'SCHEDULED',
       scheduledLabel: 'Qualifier 2',
     });
@@ -976,7 +976,7 @@ async function advanceTournamentProgression(leagueId: string, completedFixture: 
       boundaryStraight: cond.boundaryStraight,
       boundarySquare: cond.boundarySquare,
       pitchWear: cond.pitchWear,
-      venue: 'Sabarmati Grand Bowl',
+      venue: 'Narmada Motera Stadium',
     });
     await syncLeagueFixturesControl(leagueId);
     return;
@@ -998,7 +998,7 @@ async function advanceTournamentProgression(leagueId: string, completedFixture: 
       stage: 'final',
       homeFranchiseId: q1.winnerFranchiseId!,
       awayFranchiseId: q2.winnerFranchiseId!,
-      venue: 'Sabarmati Grand Bowl',
+      venue: 'Narmada Motera Stadium',
       status: 'SCHEDULED',
       scheduledLabel: 'Championship Final',
     });
@@ -1012,7 +1012,7 @@ async function advanceTournamentProgression(leagueId: string, completedFixture: 
       boundaryStraight: cond.boundaryStraight,
       boundarySquare: cond.boundarySquare,
       pitchWear: cond.pitchWear,
-      venue: 'Sabarmati Grand Bowl',
+      venue: 'Narmada Motera Stadium',
     });
     await syncLeagueFixturesControl(leagueId);
     return;

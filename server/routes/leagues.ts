@@ -23,6 +23,7 @@ import {
   auctionParticipantMappings,
 } from '../db/schema.js';
 import { FRANCHISES, FRANCHISE_BY_ID } from '../../shared/franchises.js';
+import { evaluatePitchPermission } from '../engine/pitchPermissions.js';
 import { requireAuth } from '../middleware/auth.js';
 import {
   createLeague,
@@ -341,6 +342,24 @@ leaguesRouter.get('/:leagueId/fixtures/:fixtureId/prep', requireAuth, async (req
   const mRows = await db.select().from(matches).where(eq(matches.fixtureId, fx.id));
   const existingSnap = mRows[0]?.stateSnapshot as any;
 
+  const parts = await db
+    .select()
+    .from(leagueParticipants)
+    .where(eq(leagueParticipants.leagueId, fx.leagueId));
+  const myPart = parts.find((p) => p.userId === req.user!.id);
+  const homePart = parts.find((p) => p.franchiseId === fx.homeFranchiseId);
+
+  const pitchPermission = evaluatePitchPermission({
+    homeFranchiseId: fx.homeFranchiseId,
+    awayFranchiseId: fx.awayFranchiseId,
+    stage: fx.stage,
+    venue: fx.venue,
+    userFranchiseId: myPart?.franchiseId ?? null,
+    isHomeAI: Boolean(homePart?.isAI),
+    matchStatus: mRows[0]?.status ?? null,
+    tossCompleted: Boolean(existingSnap?.tossState?.tossResolved),
+  });
+
   const homeSquad = fx.homeFranchiseId
     ? await getSquadPlayersForFranchise(fx.leagueId, fx.homeFranchiseId)
     : null;
@@ -351,6 +370,7 @@ leaguesRouter.get('/:leagueId/fixtures/:fixtureId/prep', requireAuth, async (req
   res.json({
     fixture: fx,
     conditions: condRows[0] || null,
+    pitchPermission,
     playingXis: xis,
     tactics: tacs,
     homeSquad,
@@ -376,26 +396,59 @@ leaguesRouter.post('/:leagueId/fixtures/:fixtureId/prep/pitch', requireAuth, asy
     res.status(404).json({ error: 'Fixture not found' });
     return;
   }
+
+  const parts = await db
+    .select()
+    .from(leagueParticipants)
+    .where(eq(leagueParticipants.leagueId, fx.leagueId));
+  const myPart = parts.find((p) => p.userId === req.user!.id);
+  const homePart = parts.find((p) => p.franchiseId === fx.homeFranchiseId);
+  const mRows = await db.select().from(matches).where(eq(matches.fixtureId, fx.id));
+  const existingSnap = mRows[0]?.stateSnapshot as any;
+
+  const permission = evaluatePitchPermission({
+    homeFranchiseId: fx.homeFranchiseId,
+    awayFranchiseId: fx.awayFranchiseId,
+    stage: fx.stage,
+    venue: fx.venue,
+    userFranchiseId: myPart?.franchiseId ?? null,
+    isHomeAI: Boolean(homePart?.isAI),
+    matchStatus: mRows[0]?.status ?? null,
+    tossCompleted: Boolean(existingSnap?.tossState?.tossResolved),
+  });
+
+  if (!permission.canEditPitch) {
+    res.status(403).json({
+      error: permission.reason,
+      code: 'PITCH_EDIT_FORBIDDEN',
+      pitchPermission: permission,
+    });
+    return;
+  }
+
+  const hostFranchise = fx.homeFranchiseId ? FRANCHISE_BY_ID[fx.homeFranchiseId] : undefined;
+  const authoritativeVenue = hostFranchise?.homeStadium || fx.venue;
+
   const condRows = await db.select().from(matchConditions).where(eq(matchConditions.fixtureId, fx.id));
   if (condRows[0]) {
     await db
       .update(matchConditions)
-      .set({ pitchType: parsed.data.pitchType })
+      .set({ pitchType: parsed.data.pitchType, venue: authoritativeVenue })
       .where(eq(matchConditions.fixtureId, fx.id));
   } else {
     await db.insert(matchConditions).values({
       fixtureId: fx.id,
-      venue: fx.venue,
+      venue: authoritativeVenue,
       pitchType: parsed.data.pitchType,
       weather: 'Clear',
       dewFactor: 0.25,
-      boundaryStraight: 72,
-      boundarySquare: 68,
+      boundaryStraight: hostFranchise?.boundaryDimensions.straight ?? 72,
+      boundarySquare: hostFranchise?.boundaryDimensions.square ?? 68,
       pitchWear: 0.15,
     });
   }
   const updated = await db.select().from(matchConditions).where(eq(matchConditions.fixtureId, fx.id));
-  res.json({ conditions: updated[0] });
+  res.json({ conditions: updated[0], pitchPermission: permission });
 });
 
 leaguesRouter.post('/:leagueId/simulate-to-next', requireAuth, async (req, res) => {

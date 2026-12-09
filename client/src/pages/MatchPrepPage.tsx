@@ -198,6 +198,8 @@ export function MatchPrepPage() {
 
       if (pr.conditions?.pitchType) {
         setPitchType(pr.conditions.pitchType);
+      } else {
+        setPitchType(FRANCHISE_BY_ID[pr.fixture.homeFranchiseId]?.defaultPitch || 'balanced');
       }
 
       if (savedXi?.playerIds?.length === 11) {
@@ -301,7 +303,11 @@ export function MatchPrepPage() {
   };
 
   const handleResetDefaults = () => {
-    setPitchType(myFranchise?.defaultPitch || 'balanced');
+    const fxHomeId = prep?.fixture?.homeFranchiseId;
+    const canEdit = prep?.pitchPermission?.canEditPitch ?? (fxHomeId === myId);
+    if (canEdit) {
+      setPitchType(FRANCHISE_BY_ID[fxHomeId]?.defaultPitch || myFranchise?.defaultPitch || 'balanced');
+    }
     setBatPP('Balanced');
     setBatMid('Balanced');
     setBatDeath('Aggressive');
@@ -326,10 +332,13 @@ export function MatchPrepPage() {
     }
     setSaving(true);
     try {
-      await apiFetch(`/api/leagues/${leagueId}/fixtures/${fixtureId}/prep/pitch`, {
-        method: 'POST',
-        body: JSON.stringify({ pitchType }),
-      });
+      const canEditPitch = prep?.pitchPermission?.canEditPitch ?? (prep?.fixture?.homeFranchiseId === myId);
+      if (canEditPitch) {
+        await apiFetch(`/api/leagues/${leagueId}/fixtures/${fixtureId}/prep/pitch`, {
+          method: 'POST',
+          body: JSON.stringify({ pitchType }),
+        });
+      }
 
       const viceCaptainId = selectedIds.find((id) => id !== captainId) || captainId;
       await apiFetch(`/api/leagues/${leagueId}/squad/${myId}/xi`, {
@@ -544,34 +553,69 @@ export function MatchPrepPage() {
         </div>
 
         {/* 3. Home Ground & Pitch Selection */}
-        <div className="bg-[#111622] border border-slate-800 rounded-xl p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-bold text-white">Home Ground &amp; Pitch Profile</h2>
-              <p className="text-xs text-slate-400">
-                Venue: {fx.venue} • Home Ground: {FRANCHISE_BY_ID[fx.homeFranchiseId]?.homeStadium}
-              </p>
+        {(() => {
+          const isHomeMatch = fx.homeFranchiseId === myId;
+          const canEditPitch = prep?.pitchPermission?.canEditPitch ?? isHomeMatch;
+          const hostFranchise = FRANCHISE_BY_ID[fx.homeFranchiseId];
+          const hostStadiumName = prep?.pitchPermission?.hostStadium || hostFranchise?.homeStadium || fx.venue;
+          return (
+            <div className="bg-[#111622] border border-slate-800 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm font-bold text-white">
+                      {isHomeMatch ? 'Home Ground & Pitch Profile' : 'Away Match — Host Stadium & Pitch Profile'}
+                    </h2>
+                    <span
+                      className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${
+                        canEditPitch
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                          : 'bg-slate-800 text-slate-300 border-slate-700'
+                      }`}
+                    >
+                      {canEditPitch ? 'Home Control' : 'Read-Only'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Venue: <span className="text-slate-200 font-medium">{hostStadiumName}</span> • Host:{' '}
+                    <span className="text-slate-200 font-medium">{hostFranchise?.name || fx.homeFranchiseId}</span>
+                  </p>
+                </div>
+                <img src={pitchImg} alt={pitchType} className="h-10 w-24 rounded object-cover border border-slate-700" />
+              </div>
+
+              {!canEditPitch && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                  {prep?.pitchPermission?.reason || 'Away venue. Pitch selection is controlled by the home franchise.'}
+                </div>
+              )}
+
+              <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {PITCH_OPTIONS.map((opt) => {
+                  const active = pitchType === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      disabled={!canEditPitch}
+                      onClick={() => {
+                        if (canEditPitch) setPitchType(opt.value);
+                      }}
+                      className={`text-left p-3 rounded-xl border transition ${
+                        active
+                          ? 'bg-amber-500/15 border-amber-500 text-white'
+                          : 'bg-slate-900/70 border-slate-800 text-slate-300'
+                      } ${!canEditPitch ? 'opacity-65 cursor-not-allowed' : 'hover:border-slate-700'}`}
+                    >
+                      <div className="text-xs font-bold uppercase tracking-wider text-amber-300">{opt.label}</div>
+                      <div className="text-[11px] text-slate-400 mt-1">{opt.desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <img src={pitchImg} alt={pitchType} className="h-10 w-24 rounded object-cover border border-slate-700" />
-          </div>
-          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            {PITCH_OPTIONS.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => setPitchType(opt.value)}
-                className={`text-left p-3 rounded-xl border transition ${
-                  pitchType === opt.value
-                    ? 'bg-amber-500/15 border-amber-500 text-white'
-                    : 'bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700'
-                }`}
-              >
-                <div className="text-xs font-bold uppercase tracking-wider text-amber-300">{opt.label}</div>
-                <div className="text-[11px] text-slate-400 mt-1">{opt.desc}</div>
-              </button>
-            ))}
-          </div>
-        </div>
+          );
+        })()}
 
         {/* 4 & 5. Phase-Wise Batting, Bowling & 3-Phase Field Placement */}
         <div className="grid lg:grid-cols-12 gap-5">

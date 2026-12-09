@@ -9,10 +9,7 @@ export function generateDeterministicConditions(
   const franchise = FRANCHISE_BY_ID[homeFranchiseId];
   const rng = new SeededRNG(`${fixtureSeed}:conditions`);
 
-  const pitchPool: PitchType[] = franchise
-    ? [franchise.defaultPitch, franchise.defaultPitch, 'balanced', 'dry', 'batting-friendly']
-    : ['balanced'];
-  const pitchType = rng.pick(pitchPool);
+  const pitchType: PitchType = franchise?.defaultPitch ?? 'balanced';
 
   const weatherRoll = rng.next();
   let weather: WeatherType = 'Clear';
