@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import { io } from 'socket.io-client';
 import { Coins, Play, CheckCircle2 } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { TeamLogo } from '../components/AssetImages';
@@ -37,6 +38,25 @@ export function MatchTossPage() {
 
   useEffect(() => {
     load();
+    if (!fixtureId) return;
+    const socket = io();
+    socket.emit('match:join', { fixtureId });
+    socket.on('match:state', (payload: any) => {
+      if (payload?.state?.tossState) {
+        setTossInfo((prev: any) =>
+          prev
+            ? {
+                ...prev,
+                tossState: payload.state.tossState,
+                matchStatus: payload.state.status || prev.matchStatus,
+              }
+            : prev
+        );
+      }
+    });
+    return () => {
+      socket.disconnect();
+    };
   }, [leagueId, fixtureId]);
 
   if (!overview || !tossInfo) {
@@ -169,7 +189,7 @@ export function MatchTossPage() {
             <div className="space-y-4 text-center">
               <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-1">
                 <div className="text-xs uppercase tracking-wider text-amber-300 font-bold">
-                  Coin landed on {tossState.coinResult}
+                  Called {tossState.call} • Coin landed on {tossState.coinResult}
                 </div>
                 <div className="text-lg font-extrabold text-white">
                   {winner?.name} won the toss!

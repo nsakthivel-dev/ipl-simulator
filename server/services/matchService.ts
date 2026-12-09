@@ -50,6 +50,7 @@ import {
 import { calculateNRR } from '../engine/seasonEngine.js';
 import { generateDeterministicConditions } from '../engine/conditions.js';
 import { SeededRNG } from '../engine/rng.js';
+import { resolveFairCoinToss } from '../engine/toss.js';
 import {
   buildControlMap,
   getNextUnlockableFixtureId,
@@ -176,67 +177,88 @@ export async function getTossStatus(fixtureId: string) {
   };
 }
 
+const tossLocks = new Map<string, Promise<unknown>>();
+
 export async function resolveToss(params: {
   fixtureId: string;
   franchiseId: string | null;
   call?: 'Heads' | 'Tails';
 }) {
-  const db = await getDb();
-  const existingMatches = await db.select().from(matches).where(eq(matches.fixtureId, params.fixtureId));
-  if (existingMatches[0]) {
-    const snap = existingMatches[0].stateSnapshot as unknown as LiveMatchState;
-    if (snap.tossState) {
-      return { match: snap, tossState: snap.tossState, idempotent: true };
+  const prev = tossLocks.get(params.fixtureId) || Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((res) => {
+    release = res;
+  });
+  const chained = prev.then(() => gate);
+  tossLocks.set(params.fixtureId, chained);
+  await prev;
+
+  try {
+    const db = await getDb();
+    const existingMatches = await db.select().from(matches).where(eq(matches.fixtureId, params.fixtureId));
+    if (existingMatches[0]) {
+      const snap = existingMatches[0].stateSnapshot as unknown as LiveMatchState;
+      if (snap.tossState) {
+        return { match: snap, tossState: snap.tossState, idempotent: true };
+      }
+    }
+
+    const fxRows = await db.select().from(fixtures).where(eq(fixtures.id, params.fixtureId));
+    const fx = fxRows[0];
+    if (!fx || !fx.homeFranchiseId || !fx.awayFranchiseId) {
+      throw new Error('Fixture not found or teams not determined');
+    }
+
+    const parts = await db.select().from(leagueParticipants).where(eq(leagueParticipants.leagueId, fx.leagueId));
+    const callerFranchiseId = params.franchiseId || fx.awayFranchiseId;
+    const call: 'Heads' | 'Tails' = params.call === 'Tails' ? 'Tails' : 'Heads';
+    const matchId = existingMatches[0]?.id || `mt_${crypto.randomUUID()}`;
+    const seed = existingMatches[0]?.seed || `${fx.leagueId}:${fx.id}:${crypto.randomBytes(4).toString('hex')}`;
+    const otherFranchiseId =
+      callerFranchiseId === fx.homeFranchiseId ? fx.awayFranchiseId : fx.homeFranchiseId;
+
+    const { coinResult, winnerFranchiseId } = resolveFairCoinToss({
+      userCall: call,
+      callerFranchiseId,
+      opponentFranchiseId: otherFranchiseId,
+    });
+
+    const winnerPart = parts.find((p) => p.franchiseId === winnerFranchiseId);
+    const winnerIsAI = !winnerPart || winnerPart.isAI;
+
+    const condRows = await db.select().from(matchConditions).where(eq(matchConditions.fixtureId, fx.id));
+    const cond = condRows[0];
+    const chaseBias = (cond?.dewFactor ?? 0.25) > 0.35 || cond?.pitchType === 'batting-friendly' ? 0.68 : 0.52;
+    const rng = new SeededRNG(`${seed}:ai-decision`);
+    const aiDecision: 'bat' | 'bowl' = rng.next() < chaseBias ? 'bowl' : 'bat';
+
+    const tossState = {
+      callerFranchiseId,
+      call,
+      coinResult,
+      winnerFranchiseId,
+      decision: winnerIsAI ? aiDecision : null,
+      confirmed: winnerIsAI,
+    };
+
+    const { state } = await startOrGetMatch(params.fixtureId, {
+      matchId,
+      seed,
+      tossOverride: {
+        winnerFranchiseId,
+        decision: aiDecision,
+        tossState,
+      },
+      initialStatus: winnerIsAI ? 'in_progress' : 'scheduled',
+    });
+
+    return { match: state, tossState: state.tossState!, idempotent: false };
+  } finally {
+    release();
+    if (tossLocks.get(params.fixtureId) === chained) {
+      tossLocks.delete(params.fixtureId);
     }
   }
-
-  const fxRows = await db.select().from(fixtures).where(eq(fixtures.id, params.fixtureId));
-  const fx = fxRows[0];
-  if (!fx || !fx.homeFranchiseId || !fx.awayFranchiseId) {
-    throw new Error('Fixture not found or teams not determined');
-  }
-
-  const parts = await db.select().from(leagueParticipants).where(eq(leagueParticipants.leagueId, fx.leagueId));
-  const callerFranchiseId = params.franchiseId || fx.awayFranchiseId;
-  const call: 'Heads' | 'Tails' = params.call || 'Heads';
-  const matchId = existingMatches[0]?.id || `mt_${crypto.randomUUID()}`;
-  const seed = existingMatches[0]?.seed || `${fx.leagueId}:${fx.id}:${crypto.randomBytes(4).toString('hex')}`;
-  const rng = new SeededRNG(`${seed}:coin`);
-  const coinResult: 'Heads' | 'Tails' = rng.next() < 0.5 ? 'Heads' : 'Tails';
-  const callerWon = call === coinResult;
-  const otherFranchiseId =
-    callerFranchiseId === fx.homeFranchiseId ? fx.awayFranchiseId : fx.homeFranchiseId;
-  const winnerFranchiseId = callerWon ? callerFranchiseId : otherFranchiseId;
-
-  const winnerPart = parts.find((p) => p.franchiseId === winnerFranchiseId);
-  const winnerIsAI = !winnerPart || winnerPart.isAI;
-
-  const condRows = await db.select().from(matchConditions).where(eq(matchConditions.fixtureId, fx.id));
-  const cond = condRows[0];
-  const chaseBias = (cond?.dewFactor ?? 0.25) > 0.35 || cond?.pitchType === 'batting-friendly' ? 0.68 : 0.52;
-  const aiDecision: 'bat' | 'bowl' = rng.next() < chaseBias ? 'bowl' : 'bat';
-
-  const tossState = {
-    callerFranchiseId,
-    call,
-    coinResult,
-    winnerFranchiseId,
-    decision: winnerIsAI ? aiDecision : null,
-    confirmed: winnerIsAI,
-  };
-
-  const { state } = await startOrGetMatch(params.fixtureId, {
-    matchId,
-    seed,
-    tossOverride: {
-      winnerFranchiseId,
-      decision: aiDecision,
-      tossState,
-    },
-    initialStatus: winnerIsAI ? 'in_progress' : 'scheduled',
-  });
-
-  return { match: state, tossState: state.tossState!, idempotent: false };
 }
 
 export async function confirmTossDecision(params: {
