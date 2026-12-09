@@ -69,7 +69,7 @@ export function CricketField2D({
         ref={svgRef}
         viewBox="0 0 360 360"
         onClick={handleSvgClick}
-        className={`w-full max-w-[360px] aspect-square rounded-full select-none ${
+        className={`w-full max-w-[300px] xl:max-w-[328px] aspect-square rounded-full select-none ${
           editable && selectedId ? 'cursor-crosshair' : ''
         }`}
       >
@@ -149,7 +149,7 @@ export function CricketField2D({
         })}
       </svg>
 
-      <div className="mt-2 flex flex-wrap items-center justify-center gap-3 text-xs">
+      <div className="mt-1.5 flex flex-wrap items-center justify-center gap-2 text-[11px]">
         <span className={`px-2 py-0.5 rounded font-medium ${restrictionOk ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/20 text-rose-400'}`}>
           Outside Circle: {outsideCount}/{maxOutside} {isPowerplay ? '(Powerplay)' : ''}
         </span>

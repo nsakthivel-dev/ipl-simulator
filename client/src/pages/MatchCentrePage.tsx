@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
-import { Play, FastForward, Pause, SkipForward, Trophy, X } from 'lucide-react';
+import { Play, FastForward, Pause, SkipForward, Trophy, X, RotateCw } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { PlayerAvatar, TeamLogo } from '../components/AssetImages';
 import { CricketField2D } from '../components/CricketField2D';
@@ -47,6 +47,7 @@ export function MatchCentrePage() {
   const [tacticError, setTacticError] = useState('');
   const [playerLiveMeta, setPlayerLiveMeta] = useState<Record<string, any>>({});
   const [inspectedPlayerId, setInspectedPlayerId] = useState<string | null>(null);
+  const [cardFlipped, setCardFlipped] = useState(false);
   const [confirmFastSim, setConfirmFastSim] = useState(false);
 
   const loadMatch = async () => {
@@ -204,81 +205,81 @@ export function MatchCentrePage() {
 
   return (
     <Layout leagueId={leagueId} franchiseId={myFranchiseId}>
-      <div className="space-y-4">
+      <div className="space-y-3">
         {/* TOP BROADCAST SCOREBOARD HEADER */}
         <div
-          className="relative overflow-hidden rounded-2xl border bg-[#0E131F] p-4 sm:p-5 shadow-xl motion-safe:transition-colors"
+          className="relative overflow-hidden rounded-2xl border bg-[#0E131F] p-3 sm:px-4 sm:py-3 shadow-lg motion-safe:transition-colors"
           style={{
             borderColor: batTheme.borderStrong,
             backgroundImage: `linear-gradient(110deg, ${batTheme.surfaceTint} 0%, rgba(14, 19, 31, 0.96) 58%, ${bowlTheme.surfaceTint} 100%)`,
           }}
         >
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
               <div
-                className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl p-1.5 flex items-center justify-center border shrink-0"
+                className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl p-1 flex items-center justify-center border shrink-0"
                 style={{ backgroundColor: batTeam?.secondaryColor, borderColor: batTheme.borderStrong }}
               >
                 <TeamLogo franchiseId={batTeam?.id} src={batTeam?.assets.logo} alt={batTeam?.code || ''} className="w-full h-full object-contain" />
               </div>
-              <div>
-                <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold uppercase tracking-wider">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
                   <span
-                    className="px-2 py-0.5 rounded-full border"
+                    className="px-2 py-0.5 rounded-full border font-bold uppercase tracking-wide text-[10px]"
                     style={{ backgroundColor: batTheme.badgeBg, borderColor: batTheme.borderStrong, color: batTheme.badgeText }}
                   >
-                    {match.status === 'completed' ? 'Final' : match.status === 'paused' ? 'Paused' : 'Live'} • Innings {inn.inningsNumber}
+                    {match.status === 'completed' ? 'Final' : match.status === 'paused' ? 'Paused' : 'Live'} • Inn {inn.inningsNumber}
                   </span>
-                  <span className="text-slate-300">{batTeam?.name} vs {bowlTeam?.code}</span>
+                  <span className="text-slate-200 font-semibold truncate">{batTeam?.name} vs {bowlTeam?.code}</span>
                   <span className="text-slate-400">• {phaseLabel}</span>
                 </div>
-                <div className="text-2xl sm:text-3xl font-black text-white tracking-tight tabular-nums mt-0.5">
+                <div className="text-xl sm:text-2xl font-black text-white tracking-tight tabular-nums mt-0.5 leading-tight">
                   <span style={{ color: batTheme.textOnDark }}>{batTeam?.code}</span> {inn.runs}/{inn.wickets}{' '}
-                  <span className="text-base font-semibold text-slate-300">({inn.oversText} ov)</span>
+                  <span className="text-sm font-semibold text-slate-300">({inn.oversText} ov)</span>
                 </div>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-4 text-xs">
-              <div className="px-3 py-1.5 rounded-xl bg-slate-900/80 border border-slate-800">
-                <div className="text-[10px] text-slate-400 uppercase">CRR</div>
-                <div className="font-black text-white text-sm tabular-nums">{crr}</div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="px-2.5 py-1 rounded-lg bg-slate-900/85 border border-slate-800">
+                <div className="text-[10px] text-slate-400 leading-none">CRR</div>
+                <div className="font-black text-white text-xs sm:text-sm tabular-nums mt-0.5">{crr}</div>
               </div>
               {inn.target ? (
                 <>
-                  <div className="px-3 py-1.5 rounded-xl bg-slate-900/80 border border-slate-800">
-                    <div className="text-[10px] text-slate-400 uppercase">Target</div>
-                    <div className="font-black text-amber-400 text-sm tabular-nums">{inn.target}</div>
+                  <div className="px-2.5 py-1 rounded-lg bg-slate-900/85 border border-slate-800">
+                    <div className="text-[10px] text-slate-400 leading-none">Target</div>
+                    <div className="font-black text-amber-400 text-xs sm:text-sm tabular-nums mt-0.5">{inn.target}</div>
                   </div>
-                  <div className="px-3 py-1.5 rounded-xl bg-slate-900/80 border border-slate-800">
-                    <div className="text-[10px] text-slate-400 uppercase">Equation</div>
-                    <div className="font-black text-sky-400 text-sm tabular-nums">
+                  <div className="px-2.5 py-1 rounded-lg bg-slate-900/85 border border-slate-800">
+                    <div className="text-[10px] text-slate-400 leading-none">Equation</div>
+                    <div className="font-bold text-sky-400 text-xs tabular-nums mt-0.5">
                       Need {runsNeeded} off {ballsLeft}b (RRR {rrr ?? '—'}) • {wicketsLeft} wkts
                     </div>
                   </div>
                 </>
               ) : (
                 projectedScore !== null && (
-                  <div className="px-3 py-1.5 rounded-xl bg-slate-900/80 border border-slate-800">
-                    <div className="text-[10px] text-slate-400 uppercase">Projected</div>
-                    <div className="font-black text-amber-300 text-sm tabular-nums">~{projectedScore}</div>
+                  <div className="px-2.5 py-1 rounded-lg bg-slate-900/85 border border-slate-800">
+                    <div className="text-[10px] text-slate-400 leading-none">Projected</div>
+                    <div className="font-black text-amber-300 text-xs sm:text-sm tabular-nums mt-0.5">~{projectedScore}</div>
                   </div>
                 )
               )}
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold" style={{ borderColor: bowlTheme.borderSubtle, backgroundColor: bowlTheme.surfaceTint, color: bowlTheme.textOnDark }}>
-                  <TeamLogo franchiseId={bowlTeam?.id} src={bowlTeam?.assets.logo} alt={bowlTeam?.code || ''} className="w-4 h-4 object-contain" />
-                  <span>Bowling: {bowlTeam?.code}</span>
+                  <TeamLogo franchiseId={bowlTeam?.id} src={bowlTeam?.assets.logo} alt={bowlTeam?.code || ''} className="w-3.5 h-3.5 object-contain" />
+                  <span>Bowl: {bowlTeam?.code}</span>
                 </div>
                 <Link
                   to={`/league/${leagueId}/match/${fixtureId}/scorecard`}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 font-semibold text-white border border-slate-700"
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 font-semibold text-white border border-slate-700 text-[11px]"
                 >
                   Scorecard
                 </Link>
                 <Link
                   to={`/league/${leagueId}/match/${fixtureId}/commentary`}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 font-semibold text-white border border-slate-700"
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 font-semibold text-white border border-slate-700 text-[11px]"
                 >
                   Commentary
                 </Link>
@@ -288,17 +289,17 @@ export function MatchCentrePage() {
         </div>
 
         {match.status === 'completed' && (
-          <div className="bg-emerald-500/15 border border-emerald-500/40 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <Trophy className="w-6 h-6 text-amber-400" />
+          <div className="bg-emerald-500/15 border border-emerald-500/40 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Trophy className="w-5 h-5 text-amber-400 shrink-0" />
               <div>
-                <div className="text-xs font-semibold uppercase text-emerald-300">Match Completed</div>
-                <div className="text-base font-extrabold text-white">{match.marginText}</div>
+                <div className="text-[11px] font-semibold uppercase text-emerald-300">Match Completed</div>
+                <div className="text-sm font-extrabold text-white">{match.marginText}</div>
               </div>
             </div>
             <Link
               to={`/league/${leagueId}/match/${fixtureId}/result`}
-              className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
+              className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
             >
               View Match Result &amp; Poster
             </Link>
@@ -306,27 +307,27 @@ export function MatchCentrePage() {
         )}
 
         {/* 3-COLUMN MATCH CENTRE */}
-        <div className="grid lg:grid-cols-12 gap-4 items-stretch">
+        <div className="grid lg:grid-cols-12 gap-3 items-start">
           {/* LEFT: Batting & Player Information (Batting Team Theme) */}
           <div
-            className="lg:col-span-4 bg-[#111622] border rounded-2xl p-3.5 flex flex-col gap-2.5 min-h-0 lg:max-h-[820px]"
+            className="lg:col-span-4 bg-[#111622] border rounded-2xl p-3 flex flex-col gap-2 min-w-0"
             style={{ borderColor: batTheme.borderSubtle }}
           >
-            <div className="flex items-center justify-between shrink-0 pb-1 border-b" style={{ borderColor: batTheme.borderSubtle }}>
-              <div className="flex items-center gap-2">
-                <TeamLogo franchiseId={batTeam?.id} src={batTeam?.assets.logo} alt={batTeam?.code || ''} className="w-5 h-5 object-contain" />
-                <h2 className="text-xs font-extrabold uppercase tracking-wider" style={{ color: batTheme.textOnDark }}>
+            <div className="flex items-center justify-between shrink-0 pb-1.5 border-b" style={{ borderColor: batTheme.borderSubtle }}>
+              <div className="flex items-center gap-2 min-w-0">
+                <TeamLogo franchiseId={batTeam?.id} src={batTeam?.assets.logo} alt={batTeam?.code || ''} className="w-4 h-4 object-contain shrink-0" />
+                <h2 className="text-xs font-extrabold tracking-wide truncate" style={{ color: batTheme.textOnDark }}>
                   Crease &amp; Batting • {batTeam?.code}
                 </h2>
               </div>
               {activePartnership && (
-                <span className="text-[11px] font-semibold text-sky-400 tabular-nums">
+                <span className="text-[11px] font-semibold text-sky-400 tabular-nums shrink-0">
                   P&apos;ship: {activePartnership.runs} ({activePartnership.balls})
                 </span>
               )}
             </div>
 
-            <div className="space-y-2 shrink-0">
+            <div className="space-y-1.5 shrink-0">
               {[striker, nonStriker].filter(Boolean).map((b: any, i) => {
                 const isStriker = i === 0;
                 const meta = playerLiveMeta[b.playerId];
@@ -334,27 +335,30 @@ export function MatchCentrePage() {
                 return (
                   <div
                     key={b.playerId}
-                    onClick={() => setInspectedPlayerId(b.playerId)}
-                    className="p-2.5 rounded-xl border cursor-pointer motion-safe:transition-colors hover:bg-white/[0.03]"
+                    onClick={() => {
+                      setCardFlipped(false);
+                      setInspectedPlayerId(b.playerId);
+                    }}
+                    className="p-2 rounded-xl border cursor-pointer motion-safe:transition-colors hover:bg-white/[0.03]"
                     style={{
                       backgroundColor: isStriker ? batTheme.surfaceTint : 'rgba(15, 23, 42, 0.75)',
                       borderColor: isStriker ? batTheme.borderStrong : 'rgba(51, 65, 85, 0.7)',
                     }}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
                         <PlayerAvatar
                           src={meta?.portraitUrl}
                           playerId={b.playerId}
                           alt={b.name}
-                          className="w-10 h-10 rounded-full object-cover object-top bg-slate-800 border border-slate-700 shrink-0"
+                          className="w-9 h-9 rounded-full object-cover object-top bg-slate-800 border border-slate-700 shrink-0"
                         />
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
-                            <span className="font-extrabold text-xs text-white truncate">{b.name}</span>
+                            <span className="font-bold text-xs text-white truncate">{b.name}</span>
                             {isStriker && (
                               <span
-                                className="px-1.5 py-0.2 rounded text-[9px] font-black uppercase"
+                                className="px-1.5 py-0.2 rounded text-[9px] font-black uppercase shrink-0"
                                 style={{ backgroundColor: batTheme.badgeBg, color: batTheme.badgeText }}
                               >
                                 Striker *
@@ -366,19 +370,19 @@ export function MatchCentrePage() {
                           </div>
                         </div>
                       </div>
-                      <div className="text-lg font-black shrink-0 tabular-nums" style={{ color: isStriker ? batTheme.textOnDark : '#FFFFFF' }}>
+                      <div className="text-base font-black shrink-0 tabular-nums" style={{ color: isStriker ? batTheme.textOnDark : '#FFFFFF' }}>
                         {b.runs} <span className="text-xs font-normal text-slate-400">({b.balls})</span>
                       </div>
                     </div>
 
-                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[10px]">
                       {meta ? (
                         <FormBadge form={meta.form} trend={meta.formTrend} />
                       ) : (
                         <span className="text-slate-500">Form: New</span>
                       )}
                       {intel && (
-                        <span className="text-slate-400 truncate max-w-[190px]">
+                        <span className="text-slate-400 truncate max-w-[185px]">
                           {intel.primaryTrait} • {intel.secondaryTrait}
                         </span>
                       )}
@@ -388,14 +392,14 @@ export function MatchCentrePage() {
               })}
             </div>
 
-            <div className="pt-2 border-t border-slate-800 flex-1 min-h-0 overflow-y-auto pr-1">
+            <div className="pt-1.5 border-t border-slate-800 max-h-[360px] overflow-y-auto pr-1">
               <table className="w-full text-xs">
-                <thead className="sticky top-0 z-10 bg-[#111622] text-slate-500 text-left">
+                <thead className="sticky top-0 z-10 bg-[#111622] text-slate-500 text-left text-[11px]">
                   <tr>
-                    <th className="py-1">Batter</th>
-                    <th className="text-right py-1">R</th>
-                    <th className="text-right py-1">B</th>
-                    <th className="text-right py-1">SR</th>
+                    <th className="py-1 font-semibold">Batter</th>
+                    <th className="text-right py-1 font-semibold">R</th>
+                    <th className="text-right py-1 font-semibold">B</th>
+                    <th className="text-right py-1 font-semibold">SR</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
@@ -406,10 +410,13 @@ export function MatchCentrePage() {
                     return (
                       <tr
                         key={row.playerId}
-                        onClick={() => setInspectedPlayerId(row.playerId)}
+                        onClick={() => {
+                          setCardFlipped(false);
+                          setInspectedPlayerId(row.playerId);
+                        }}
                         className={`cursor-pointer hover:bg-white/[0.03] ${row.isOut ? 'text-slate-500' : 'text-slate-200'}`}
                       >
-                        <td className="py-1.5 pr-2">
+                        <td className="py-1 pr-2">
                           <div className="flex items-center gap-2 min-w-0">
                             <PlayerAvatar
                               src={meta?.portraitUrl}
@@ -417,13 +424,13 @@ export function MatchCentrePage() {
                               alt={row.name}
                               className="w-5 h-5 rounded-full object-cover object-top bg-slate-800 shrink-0"
                             />
-                            <div className="min-w-0">
-                              <div className="truncate max-w-[130px] font-semibold">
+                            <div className="min-w-0 leading-tight">
+                              <div className="truncate max-w-[140px] font-semibold text-[11px]">
                                 {row.name}
                                 {isActive && <span className="ml-1 text-[9px] text-amber-400 font-bold">*</span>}
                                 {isNextUp && <span className="ml-1 text-[9px] text-sky-400 font-bold">(Next)</span>}
                               </div>
-                              <div className="text-[9px] text-slate-500 truncate max-w-[140px]">
+                              <div className="text-[9px] text-slate-500 truncate max-w-[150px]">
                                 {row.isOut ? row.dismissalText : meta ? `Form ${meta.form}` : 'Yet to bat'}
                               </div>
                             </div>
@@ -441,7 +448,7 @@ export function MatchCentrePage() {
           </div>
 
           {/* CENTRE: 2D Ground + Controls */}
-          <div className="lg:col-span-4 bg-[#111622] border border-slate-800 rounded-xl p-4 flex flex-col items-center justify-between space-y-3">
+          <div className="lg:col-span-4 bg-[#111622] border border-slate-800 rounded-2xl p-3 flex flex-col items-center space-y-2.5 min-w-0">
             <div className="w-full flex items-center justify-between text-xs">
               <span className="text-slate-400">Phase: <strong className="text-white uppercase">{phase}</strong></span>
               {lastBall && (
@@ -654,13 +661,13 @@ export function MatchCentrePage() {
 
           {/* RIGHT: Bowling & Live Tactics (Bowling Team Theme) */}
           <div
-            className="lg:col-span-4 bg-[#111622] border rounded-2xl p-4 space-y-3"
+            className="lg:col-span-4 bg-[#111622] border rounded-2xl p-3 space-y-2.5 min-w-0"
             style={{ borderColor: bowlTheme.borderSubtle }}
           >
-            <div className="flex items-center justify-between pb-1 border-b" style={{ borderColor: bowlTheme.borderSubtle }}>
+            <div className="flex items-center justify-between pb-1.5 border-b" style={{ borderColor: bowlTheme.borderSubtle }}>
               <div className="flex items-center gap-2">
-                <TeamLogo franchiseId={bowlTeam?.id} src={bowlTeam?.assets.logo} alt={bowlTeam?.code || ''} className="w-5 h-5 object-contain" />
-                <h2 className="text-xs font-extrabold uppercase tracking-wider" style={{ color: bowlTheme.textOnDark }}>
+                <TeamLogo franchiseId={bowlTeam?.id} src={bowlTeam?.assets.logo} alt={bowlTeam?.code || ''} className="w-4 h-4 object-contain" />
+                <h2 className="text-xs font-extrabold tracking-wide" style={{ color: bowlTheme.textOnDark }}>
                   Bowling &amp; Tactics • {bowlTeam?.code}
                 </h2>
               </div>
@@ -671,20 +678,23 @@ export function MatchCentrePage() {
               const bIntel = getPlayerIntel(currentBowler.playerId);
               return (
                 <div
-                  onClick={() => setInspectedPlayerId(currentBowler.playerId)}
-                  className="p-2.5 rounded-xl border cursor-pointer motion-safe:transition-colors hover:bg-white/[0.03]"
+                  onClick={() => {
+                    setCardFlipped(false);
+                    setInspectedPlayerId(currentBowler.playerId);
+                  }}
+                  className="p-2 rounded-xl border cursor-pointer motion-safe:transition-colors hover:bg-white/[0.03]"
                   style={{ backgroundColor: bowlTheme.surfaceTint, borderColor: bowlTheme.borderStrong }}
                 >
                   <div className="flex justify-between items-center gap-2 text-xs">
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
                       <PlayerAvatar
                         src={bMeta?.portraitUrl}
                         playerId={currentBowler.playerId}
                         alt={currentBowler.name}
-                        className="w-10 h-10 rounded-full object-cover object-top bg-slate-800 border border-slate-700 shrink-0"
+                        className="w-9 h-9 rounded-full object-cover object-top bg-slate-800 border border-slate-700 shrink-0"
                       />
                       <div className="min-w-0">
-                        <div className="font-extrabold text-white truncate">{currentBowler.name}</div>
+                        <div className="font-bold text-white truncate">{currentBowler.name}</div>
                         <div className="text-[10px] text-slate-400">
                           {currentBowler.bowlingStyle} {bMeta?.ovr ? `• OVR ${bMeta.ovr}` : ''}
                         </div>
@@ -698,14 +708,14 @@ export function MatchCentrePage() {
                       <div className="text-[10px] text-slate-400">Econ {currentBowler.economy.toFixed(2)}</div>
                     </div>
                   </div>
-                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                  <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[10px]">
                     {bMeta ? (
                       <FormBadge form={bMeta.form} trend={bMeta.formTrend} />
                     ) : (
                       <span className="text-slate-500">Form: New</span>
                     )}
                     {bIntel && (
-                      <span className="text-slate-400 truncate max-w-[190px]">
+                      <span className="text-slate-400 truncate max-w-[185px]">
                         {bIntel.primaryTrait} • Weak: {bIntel.weakness}
                       </span>
                     )}
@@ -715,7 +725,7 @@ export function MatchCentrePage() {
             })()}
 
             {match.status !== 'completed' && (userIsBatting || userIsBowling) && (
-              <div className="space-y-2.5 pt-2 border-t border-slate-800 text-xs">
+              <div className="space-y-2 pt-1.5 border-t border-slate-800 text-xs">
                 {userIsBatting && (
                   <>
                     <div className="flex items-center justify-between gap-2">
@@ -810,7 +820,7 @@ export function MatchCentrePage() {
                         return (
                           <div
                             key={endNum}
-                            className={`p-2.5 rounded-lg border space-y-1.5 ${
+                            className={`p-2 rounded-lg border space-y-1 ${
                               needsReplacement
                                 ? 'bg-rose-950/30 border-rose-500/50'
                                 : isActive
@@ -972,30 +982,37 @@ export function MatchCentrePage() {
             )}
 
             {recommendation && (
-              <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200">
-                <strong>Tactical Advisory:</strong> {recommendation.advisory}
+              <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 leading-snug">
+                <strong>Advisory:</strong> {recommendation.advisory}
               </div>
             )}
 
-            <div className="pt-2 border-t border-slate-800 max-h-40 overflow-y-auto">
+            <div className="pt-1.5 border-t border-slate-800 max-h-36 overflow-y-auto">
               <table className="w-full text-xs">
-                <thead className="text-slate-500 text-left">
+                <thead className="sticky top-0 bg-[#111622] text-slate-500 text-left text-[11px]">
                   <tr>
-                    <th className="py-1">Bowler</th>
-                    <th className="text-right">O</th>
-                    <th className="text-right">R</th>
-                    <th className="text-right">W</th>
-                    <th className="text-right">Econ</th>
+                    <th className="py-1 font-semibold">Bowler</th>
+                    <th className="text-right font-semibold">O</th>
+                    <th className="text-right font-semibold">R</th>
+                    <th className="text-right font-semibold">W</th>
+                    <th className="text-right font-semibold">Econ</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
                   {inn.bowlingCard.map((row) => (
-                    <tr key={row.playerId}>
+                    <tr
+                      key={row.playerId}
+                      onClick={() => {
+                        setCardFlipped(false);
+                        setInspectedPlayerId(row.playerId);
+                      }}
+                      className="cursor-pointer hover:bg-white/[0.03]"
+                    >
                       <td className="py-1 pr-2 truncate max-w-[120px]">{row.name}</td>
-                      <td className="text-right">{row.overs}</td>
-                      <td className="text-right">{row.runsConceded}</td>
-                      <td className="text-right font-bold text-amber-400">{row.wickets}</td>
-                      <td className="text-right">{row.economy}</td>
+                      <td className="text-right tabular-nums">{row.overs}</td>
+                      <td className="text-right tabular-nums">{row.runsConceded}</td>
+                      <td className="text-right font-bold text-amber-400 tabular-nums">{row.wickets}</td>
+                      <td className="text-right tabular-nums">{row.economy.toFixed(2)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1005,14 +1022,14 @@ export function MatchCentrePage() {
         </div>
 
         {/* BOTTOM: Recent Deliveries & Commentary */}
-        <div className="bg-[#111622] border border-slate-800 rounded-xl p-4 space-y-3">
+        <div className="bg-[#111622] border border-slate-800 rounded-2xl p-3 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">Ball-by-Ball Feed</h2>
-            <div className="flex gap-1.5 overflow-x-auto">
+            <h2 className="text-xs font-bold tracking-wide text-slate-300">Ball-by-Ball Feed</h2>
+            <div className="flex gap-1 overflow-x-auto">
               {deliveries.slice(-12).map((d) => (
                 <span
                   key={getStableDeliveryKey(d, match.matchId)}
-                  className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
+                  className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${
                     d.isWicket
                       ? 'bg-rose-500 text-white'
                       : d.isSix
@@ -1027,13 +1044,13 @@ export function MatchCentrePage() {
               ))}
             </div>
           </div>
-          <div className="space-y-1.5 max-h-48 overflow-y-auto">
+          <div className="space-y-1 max-h-44 overflow-y-auto">
             {[...deliveries].reverse().slice(0, 15).map((d) => (
-              <div key={getStableDeliveryKey(d, match.matchId)} className="text-xs py-1.5 border-b border-slate-800/60 flex gap-3">
-                <span className="font-mono text-amber-400 shrink-0">
+              <div key={getStableDeliveryKey(d, match.matchId)} className="text-xs py-1 border-b border-slate-800/60 flex gap-2.5">
+                <span className="font-mono text-amber-400 shrink-0 tabular-nums">
                   {d.over}.{d.ballInOver}
                 </span>
-                <span className="text-slate-200">{d.commentary}</span>
+                <span className="text-slate-200 leading-snug">{d.commentary}</span>
               </div>
             ))}
             {deliveries.length === 0 && (
@@ -1043,75 +1060,162 @@ export function MatchCentrePage() {
         </div>
       </div>
 
-      {/* IN-PAGE PLAYER QUICK PROFILE MODAL */}
+      {/* IN-PAGE 3D FLOATING PLAYER QUICK PROFILE MODAL */}
       {inspectedPlayerId && (() => {
         const meta = playerLiveMeta[inspectedPlayerId];
         const intel = getPlayerIntel(inspectedPlayerId);
         const batStat = inn.battingCard.find((x) => x.playerId === inspectedPlayerId);
         const bowlStat = inn.bowlingCard.find((x) => x.playerId === inspectedPlayerId);
+        const teamForPlayer = batStat ? batTeam : bowlTeam;
+        const themeForPlayer = batStat ? batTheme : bowlTheme;
+        const playerName = meta?.name || batStat?.name || bowlStat?.name || 'Player';
+        const playerRole = meta?.role || batStat?.role || 'Squad Player';
         return (
-          <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={() => setInspectedPlayerId(null)}>
-            <div
-              className="w-full max-w-md bg-[#111622] border border-slate-700 rounded-2xl p-5 space-y-4 shadow-2xl"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <PlayerAvatar
-                    src={meta?.portraitUrl}
-                    playerId={inspectedPlayerId}
-                    alt={meta?.name || batStat?.name || bowlStat?.name || 'Player'}
-                    className="w-14 h-14 rounded-xl object-cover object-top bg-slate-800 border border-slate-700 shrink-0"
-                  />
-                  <div>
-                    <h3 className="text-base font-black text-white">
-                      {meta?.name || batStat?.name || bowlStat?.name}
-                    </h3>
-                    <div className="text-xs text-slate-400">
-                      {meta?.role || batStat?.role} {meta?.ovr ? `• OVR ${meta.ovr}` : ''}
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setInspectedPlayerId(null)}
-                  className="p-1 text-slate-400 hover:text-white"
-                  aria-label="Close profile"
+          <div
+            className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+            onClick={() => {
+              setCardFlipped(false);
+              setInspectedPlayerId(null);
+            }}
+          >
+            <div className="w-full max-w-sm card-3d-scene" onClick={(e) => e.stopPropagation()}>
+              <div className={`card-3d-inner ${cardFlipped ? 'is-flipped' : ''}`}>
+                {/* FRONT FACE: Photo, Name, Team, Role, OVR, Live Stats & Form */}
+                <div
+                  className="card-3d-face bg-[#111622] border rounded-2xl p-4 space-y-3 shadow-2xl"
+                  style={{ borderColor: themeForPlayer.borderStrong }}
                 >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {meta ? (
-                  <FormBadge form={meta.form} trend={meta.formTrend} />
-                ) : (
-                  <span className="text-xs text-slate-400">Form: Insufficient Data</span>
-                )}
-              </div>
-
-              {intel && (
-                <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 text-xs space-y-1">
-                  <div><span className="text-slate-400">Primary Trait:</span> <strong className="text-emerald-300">{intel.primaryTrait}</strong></div>
-                  <div><span className="text-slate-400">Secondary Trait:</span> <strong className="text-sky-300">{intel.secondaryTrait}</strong></div>
-                  <div><span className="text-slate-400">Weakness:</span> <strong className="text-rose-300">{intel.weakness}</strong></div>
-                </div>
-              )}
-
-              {meta?.recentPerformances?.length > 0 && (
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    Recent Match Form
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <PlayerAvatar
+                        src={meta?.portraitUrl}
+                        playerId={inspectedPlayerId}
+                        alt={playerName}
+                        className="w-14 h-14 rounded-xl object-cover object-top bg-slate-800 border border-slate-700 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide" style={{ color: themeForPlayer.textOnDark }}>
+                          <span>{teamForPlayer?.code}</span>
+                          {meta?.ovr && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                              OVR {meta.ovr}
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="text-base font-black text-white truncate mt-0.5">{playerName}</h3>
+                        <div className="text-xs text-slate-400 truncate">{playerRole}</div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCardFlipped(false);
+                        setInspectedPlayerId(null);
+                      }}
+                      className="p-1 text-slate-400 hover:text-white shrink-0"
+                      aria-label="Close profile"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
                   </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {meta.recentPerformances.slice(-5).map((rp: any, idx: number) => (
-                      <span key={idx} className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-[11px] text-slate-200 tabular-nums">
-                        {rp.runs}({rp.balls}) • {rp.wickets}W ({rp.formDelta >= 0 ? `+${rp.formDelta}` : rp.formDelta})
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-900/80 border border-slate-800 rounded-xl px-3 py-2">
+                    {meta ? (
+                      <FormBadge form={meta.form} trend={meta.formTrend} />
+                    ) : (
+                      <span className="text-slate-400">Form: Insufficient Data</span>
+                    )}
+                    {batStat && (
+                      <span className="font-bold text-white tabular-nums">
+                        Bat: {batStat.runs}({batStat.balls}) • SR {batStat.strikeRate}
                       </span>
-                    ))}
+                    )}
+                    {!batStat && bowlStat && (
+                      <span className="font-bold text-white tabular-nums">
+                        Bowl: {bowlStat.wickets}-{bowlStat.runsConceded} ({bowlStat.overs})
+                      </span>
+                    )}
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setCardFlipped(true)}
+                    className="w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-amber-300 flex items-center justify-center gap-1.5"
+                  >
+                    <RotateCw className="w-3.5 h-3.5" /> Flip for Traits &amp; Scouting
+                  </button>
                 </div>
-              )}
+
+                {/* BACK FACE: Primary Trait, Secondary Trait, Weakness & Recent Form */}
+                <div
+                  className="card-3d-face card-3d-back bg-[#111622] border rounded-2xl p-4 space-y-3 shadow-2xl"
+                  style={{ borderColor: themeForPlayer.borderStrong }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-bold uppercase tracking-wide" style={{ color: themeForPlayer.textOnDark }}>
+                        {teamForPlayer?.code} • Scouting Profile
+                      </div>
+                      <h3 className="text-sm font-black text-white truncate">{playerName}</h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCardFlipped(false);
+                        setInspectedPlayerId(null);
+                      }}
+                      className="p-1 text-slate-400 hover:text-white shrink-0"
+                      aria-label="Close profile"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {intel ? (
+                    <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs space-y-1.5">
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-400">Primary Trait</span>
+                        <strong className="text-emerald-300 text-right">{intel.primaryTrait}</strong>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-400">Secondary Trait</span>
+                        <strong className="text-sky-300 text-right">{intel.secondaryTrait}</strong>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-400">Weakness</span>
+                        <strong className="text-rose-300 text-right">{intel.weakness}</strong>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs text-slate-400">
+                      No scouting trait profile recorded.
+                    </div>
+                  )}
+
+                  {meta?.recentPerformances?.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Recent Match Form
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {meta.recentPerformances.slice(-5).map((rp: any, idx: number) => (
+                          <span key={idx} className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] text-slate-200 tabular-nums">
+                            {rp.runs}({rp.balls}) • {rp.wickets}W ({rp.formDelta >= 0 ? `+${rp.formDelta}` : rp.formDelta})
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setCardFlipped(false)}
+                    className="w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 flex items-center justify-center gap-1.5"
+                  >
+                    <RotateCw className="w-3.5 h-3.5" /> Flip to Player Overview
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         );

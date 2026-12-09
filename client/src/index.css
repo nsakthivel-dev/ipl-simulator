@@ -1,5 +1,13 @@
 @import "tailwindcss";
 
+:root {
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+}
+
 @layer base {
   body {
     background-color: #0b0f17;
@@ -17,4 +25,39 @@
 
 .animate-ball-flash {
   animation: pulse-once 0.35s ease-out;
+}
+
+/* Lightweight 3D player inspect card flip */
+.card-3d-scene {
+  perspective: 1000px;
+}
+
+.card-3d-inner {
+  position: relative;
+  display: grid;
+  transform-style: preserve-3d;
+  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.card-3d-inner.is-flipped {
+  transform: rotateY(180deg);
+}
+
+.card-3d-face {
+  grid-area: 1 / 1;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.card-3d-back {
+  transform: rotateY(180deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-ball-flash {
+    animation: none;
+  }
+  .card-3d-inner {
+    transition: none;
+  }
 }
