@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, Award, BarChart3, Flame, Shield, Sparkles, Trophy } from 'lucide-react';
 import { FRANCHISE_BY_ID } from '@shared/franchises';
+import { computeOverProgression } from '@shared/overProgression';
 import { evaluatePlayerOfTheMatch } from '@shared/playerOfTheMatch';
 import type { DeliveryRecord, InningsState, LiveMatchState } from '@shared/types';
 import { PlayerAvatar, TeamLogo } from '../AssetImages';
@@ -135,55 +136,10 @@ export function BroadcastScorecard({
   const bestBowler = activeBowlers.find((bw) => bw.playerId === bestBowlerId) || null;
 
   // Compute over-by-over & phase analytics strictly from real deliveries
-  const overAnalytics = useMemo(() => {
-    const innDeliveries = deliveries.filter(
-      (d) => d.inningsNumber === activeInnings.inningsNumber
-    );
-    if (innDeliveries.length === 0) return null;
-
-    const byOver = new Map<number, { runs: number; wickets: number }>();
-    let ppRuns = 0;
-    let ppWkts = 0;
-    let midRuns = 0;
-    let midWkts = 0;
-    let deathRuns = 0;
-    let deathWkts = 0;
-
-    for (const d of innDeliveries) {
-      const ovNum = d.over + 1;
-      const totalBallRuns = d.runsBatter + d.runsExtras;
-      const prev = byOver.get(ovNum) || { runs: 0, wickets: 0 };
-      prev.runs += totalBallRuns;
-      if (d.isWicket) prev.wickets += 1;
-      byOver.set(ovNum, prev);
-
-      if (ovNum <= 6) {
-        ppRuns += totalBallRuns;
-        if (d.isWicket) ppWkts += 1;
-      } else if (ovNum <= 15) {
-        midRuns += totalBallRuns;
-        if (d.isWicket) midWkts += 1;
-      } else {
-        deathRuns += totalBallRuns;
-        if (d.isWicket) deathWkts += 1;
-      }
-    }
-
-    const overs = Array.from(byOver.entries())
-      .sort((a, b) => a[0] - b[0])
-      .map(([over, stats]) => ({ over, ...stats }));
-    const maxOverRuns = Math.max(12, ...overs.map((o) => o.runs));
-
-    return {
-      overs,
-      maxOverRuns,
-      phases: [
-        { label: 'Powerplay (1-6)', runs: ppRuns, wickets: ppWkts },
-        { label: 'Middle (7-15)', runs: midRuns, wickets: midWkts },
-        { label: 'Death (16-20)', runs: deathRuns, wickets: deathWkts },
-      ],
-    };
-  }, [deliveries, activeInnings.inningsNumber]);
+  const overAnalytics = useMemo(
+    () => computeOverProgression(deliveries, activeInnings.inningsNumber),
+    [deliveries, activeInnings.inningsNumber]
+  );
 
   const partnerships = activeInnings.partnerships || [];
   const fowList = activeInnings.fallOfWickets || [];
@@ -727,30 +683,101 @@ export function BroadcastScorecard({
                 ))}
               </div>
 
-              <div className="pt-2">
-                <div className="flex items-end gap-1.5 h-24 pt-3">
-                  {overAnalytics.overs.map((o) => {
-                    const heightPct = Math.max(8, Math.round((o.runs / overAnalytics.maxOverRuns) * 100));
-                    return (
-                      <div key={o.over} className="flex-1 flex flex-col items-center justify-end h-full min-w-[10px] group">
-                        {o.wickets > 0 && (
-                          <span className="text-[9px] font-black text-rose-400 leading-none mb-0.5">
-                            {o.wickets}W
+              <div className="pt-2 overflow-x-auto">
+                <div className="min-w-[440px]">
+                  <div className="flex items-stretch gap-2">
+                    {/* Y-Axis Label + Ticks */}
+                    <div className="flex items-center gap-1.5 shrink-0 pb-6 pt-6">
+                      <span className="text-[9px] font-extrabold uppercase tracking-widest text-slate-500 [writing-mode:vertical-rl] rotate-180">
+                        RUNS
+                      </span>
+                      <div className="h-36 flex flex-col justify-between items-end text-[10px] font-semibold text-slate-400 tabular-nums w-6">
+                        {[...overAnalytics.yTicks].reverse().map((tick) => (
+                          <span key={tick} className="leading-none">
+                            {tick}
                           </span>
-                        )}
-                        <div
-                          title={`Over ${o.over}: ${o.runs} runs, ${o.wickets} wkts`}
-                          className="w-full rounded-t motion-safe:transition-all"
-                          style={{
-                            height: `${heightPct}%`,
-                            backgroundColor: o.wickets > 0 ? '#F43F5E' : batTheme.barFill,
-                            opacity: 0.88,
-                          }}
-                        />
-                        <span className="text-[9px] text-slate-500 mt-1 tabular-nums">{o.over}</span>
+                        ))}
                       </div>
-                    );
-                  })}
+                    </div>
+
+                    {/* Plot Area + Gridlines + Bars */}
+                    <div className="flex-1 flex flex-col">
+                      <div className="relative h-48 pt-6 pb-0 border-l border-b border-slate-700/80">
+                        {/* Horizontal Gridlines aligned to h-36 plot area (bottom 144px) */}
+                        <div className="absolute inset-x-0 bottom-0 h-36 pointer-events-none flex flex-col justify-between">
+                          {[...overAnalytics.yTicks].reverse().map((tick) => (
+                            <div
+                              key={tick}
+                              className="w-full border-t border-dashed border-slate-800/80"
+                            />
+                          ))}
+                        </div>
+
+                        {/* Over Bars */}
+                        <div className="relative z-10 h-full flex items-end gap-1.5 px-2">
+                          {overAnalytics.overs.map((o) => {
+                            const barHeightPx =
+                              o.runs === 0
+                                ? 2
+                                : Math.max(6, Math.round((o.runs / overAnalytics.yMax) * 144));
+                            const tooltipText = `Over ${o.over}${o.isPartial ? ' (in progress)' : ''}: ${o.runs} runs, ${o.wickets} ${
+                              o.wickets === 1 ? 'wicket' : 'wickets'
+                            } (${o.legalBalls} legal balls${o.extras > 0 ? `, ${o.extras} extras` : ''})`;
+
+                            return (
+                              <div
+                                key={o.over}
+                                title={tooltipText}
+                                className="flex-1 flex flex-col items-center justify-end h-full min-w-[16px] group"
+                              >
+                                {/* Wicket badge (kept strictly above run label) */}
+                                <div className="h-4 flex items-center justify-center mb-0.5">
+                                  {o.wickets > 0 && (
+                                    <span className="px-1 py-0.2 rounded bg-rose-500/20 border border-rose-500/50 text-[9px] font-black text-rose-300 leading-none tabular-nums">
+                                      {o.wickets}W
+                                    </span>
+                                  )}
+                                </div>
+
+                                {/* Exact Run Value Above Every Bar */}
+                                <span className="text-[10px] font-extrabold text-slate-200 leading-none mb-1 tabular-nums">
+                                  {o.runs}
+                                </span>
+
+                                {/* Bar */}
+                                <div
+                                  className="w-full max-w-[26px] rounded-t motion-safe:transition-all group-hover:brightness-110"
+                                  style={{
+                                    height: `${barHeightPx}px`,
+                                    background:
+                                      o.wickets > 0
+                                        ? `linear-gradient(180deg, #F43F5E 0%, ${batTheme.barFill} 100%)`
+                                        : batTheme.barFill,
+                                    opacity: o.isPartial ? 0.72 : 0.92,
+                                  }}
+                                />
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* X-Axis Over Numbers */}
+                      <div className="flex items-center gap-1.5 px-2 pt-1.5">
+                        {overAnalytics.overs.map((o) => (
+                          <div
+                            key={o.over}
+                            className="flex-1 text-center min-w-[16px] text-[10px] font-semibold text-slate-400 tabular-nums"
+                          >
+                            {o.over}
+                          </div>
+                        ))}
+                      </div>
+                      <div className="text-center text-[9px] font-extrabold uppercase tracking-widest text-slate-500 pt-1">
+                        OVERS
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
