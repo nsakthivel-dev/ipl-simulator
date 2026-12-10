@@ -77,9 +77,34 @@ export interface PlayerIntelligenceRecord {
 const RECORDS: Record<string, PlayerIntelligenceRecord> =
   (intelligenceData as unknown as { records: Record<string, PlayerIntelligenceRecord> }).records || {};
 
-export function getPlayerIntelligence(playerId?: string | null): PlayerIntelligenceRecord | null {
-  if (!playerId) return null;
-  return RECORDS[playerId] ?? null;
+function normalizeLookupName(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+const RECORDS_BY_NAME: Record<string, PlayerIntelligenceRecord> = {};
+for (const rec of Object.values(RECORDS)) {
+  if (rec?.playerName) {
+    const key = normalizeLookupName(rec.playerName);
+    if (!RECORDS_BY_NAME[key]) RECORDS_BY_NAME[key] = rec;
+  }
+}
+
+export function getPlayerIntelligence(
+  playerId?: string | null,
+  playerNameFallback?: string | null
+): PlayerIntelligenceRecord | null {
+  if (playerId && RECORDS[playerId]) return RECORDS[playerId];
+  if (playerId) {
+    const stripped = playerId.replace(/^legend-/, '');
+    if (RECORDS[stripped]) return RECORDS[stripped];
+    const byIdName = RECORDS_BY_NAME[normalizeLookupName(stripped)];
+    if (byIdName) return byIdName;
+  }
+  if (playerNameFallback) {
+    const byName = RECORDS_BY_NAME[normalizeLookupName(playerNameFallback)];
+    if (byName) return byName;
+  }
+  return null;
 }
 
 export function getAllPlayerIntelligence(): Record<string, PlayerIntelligenceRecord> {
