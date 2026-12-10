@@ -177,28 +177,42 @@ export function MatchPrepPage() {
   const [autoGeneratingPlan, setAutoGeneratingPlan] = useState(false);
 
   const [error, setError] = useState('');
+  const [accessDenied, setAccessDenied] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!leagueId || !fixtureId) return;
     (async () => {
-      const [ov, pr] = await Promise.all([
-        apiFetch(`/api/leagues/${leagueId}`),
-        apiFetch(`/api/leagues/${leagueId}/fixtures/${fixtureId}/prep`),
-      ]);
+      try {
+        const [ov, pr] = await Promise.all([
+          apiFetch(`/api/leagues/${leagueId}`),
+          apiFetch(`/api/leagues/${leagueId}/fixtures/${fixtureId}/prep`),
+        ]);
 
-      // Redirect already-started matches directly to Live Match
-      if (pr.matchStatus === 'in_progress' || pr.matchStatus === 'paused' || pr.fixture?.status === 'IN_PROGRESS' || pr.fixture?.status === 'PAUSED') {
-        navigate(`/league/${leagueId}/match/${fixtureId}`, { replace: true });
-        return;
-      }
-      if (pr.fixture?.status === 'COMPLETED' || pr.matchStatus === 'completed') {
-        navigate(`/league/${leagueId}/match/${fixtureId}/result`, { replace: true });
-        return;
-      }
+        const authFranchiseId = ov.myFranchiseId;
+        if (
+          !authFranchiseId ||
+          (pr.fixture?.homeFranchiseId !== authFranchiseId && pr.fixture?.awayFranchiseId !== authFranchiseId)
+        ) {
+          setOverview(ov);
+          setAccessDenied(
+            'This fixture does not belong to your franchise. You can access matches involving your own team.'
+          );
+          return;
+        }
 
-      setOverview(ov);
-      setPrep(pr);
+        // Redirect already-started matches directly to Live Match
+        if (pr.matchStatus === 'in_progress' || pr.matchStatus === 'paused' || pr.fixture?.status === 'IN_PROGRESS' || pr.fixture?.status === 'PAUSED') {
+          navigate(`/league/${leagueId}/match/${fixtureId}`, { replace: true });
+          return;
+        }
+        if (pr.fixture?.status === 'COMPLETED' || pr.matchStatus === 'completed') {
+          navigate(`/league/${leagueId}/match/${fixtureId}/result`, { replace: true });
+          return;
+        }
+
+        setOverview(ov);
+        setPrep(pr);
 
       const myId = ov.myFranchiseId;
       const isHome = pr.fixture.homeFranchiseId === myId;
@@ -270,8 +284,32 @@ export function MatchPrepPage() {
           });
         }
       }
+      } catch (err: any) {
+        setAccessDenied(
+          err?.message ||
+            'This fixture does not belong to your franchise. You can access matches involving your own team.'
+        );
+      }
     })();
   }, [leagueId, fixtureId, navigate]);
+
+  if (accessDenied) {
+    return (
+      <Layout leagueId={leagueId} franchiseId={overview?.myFranchiseId}>
+        <div className="max-w-xl mx-auto mt-10 p-6 rounded-2xl bg-rose-500/10 border border-rose-500/30 space-y-4">
+          <h2 className="text-lg font-extrabold text-white">Fixture Access Denied</h2>
+          <p className="text-sm text-rose-200">{accessDenied}</p>
+          <button
+            type="button"
+            onClick={() => navigate(`/league/${leagueId}/fixtures`)}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-xs font-bold text-slate-950"
+          >
+            Back to Fixtures
+          </button>
+        </div>
+      </Layout>
+    );
+  }
 
   if (!overview || !prep) {
     return (

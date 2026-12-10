@@ -19,6 +19,21 @@ import type { LiveMatchState } from '../../shared/types.js';
 
 export type HallOfFameScope = 'all_time' | 'current_season';
 
+const franchiseHistoryCache = new Map<string, { data: any; expiresAt: number }>();
+const CACHE_TTL_MS = 60_000;
+
+export function invalidateFranchiseHistoryCache(leagueId?: string) {
+  if (!leagueId) {
+    franchiseHistoryCache.clear();
+    return;
+  }
+  for (const key of franchiseHistoryCache.keys()) {
+    if (key.includes(`:${leagueId}:`) || key.includes(':all_time:')) {
+      franchiseHistoryCache.delete(key);
+    }
+  }
+}
+
 export async function getFranchiseHallOfFame(params: {
   leagueId: string;
   franchiseId: string;
@@ -27,8 +42,18 @@ export async function getFranchiseHallOfFame(params: {
   userId?: string;
 }) {
   const db = await getDb();
-  const scope: HallOfFameScope = params.scope === 'current_season' ? 'current_season' : 'all_time';
+  const scope: HallOfFameScope = params.scope === 'all_time' ? 'all_time' : 'current_season';
   const targetLeagueId = params.seasonLeagueId || (scope === 'current_season' ? params.leagueId : null);
+  const effectiveStandingLeagueId = targetLeagueId || params.leagueId;
+
+  // 1. Current league standing & season metadata
+  const [leagueRow] = await db.select().from(leagues).where(eq(leagues.id, effectiveStandingLeagueId));
+  const seasonKey = leagueRow?.seasonName || effectiveStandingLeagueId;
+  const cacheKey = `my-franchise:${effectiveStandingLeagueId}:${seasonKey}:${params.franchiseId}:${scope}:${params.userId ?? 'anon'}`;
+  const cached = franchiseHistoryCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
 
   let allowedLeagueIds: string[] | null = null;
   if (params.userId) {
@@ -42,12 +67,10 @@ export async function getFranchiseHallOfFame(params: {
     }
   }
 
-  // 1. Current league standing & available seasons
-  const [leagueRow] = await db.select().from(leagues).where(eq(leagues.id, params.leagueId));
   const ptRows = await db
     .select()
     .from(pointsTables)
-    .where(eq(pointsTables.leagueId, params.leagueId));
+    .where(eq(pointsTables.leagueId, effectiveStandingLeagueId));
   const sortedStandings = [...ptRows].sort((a, b) => b.points - a.points || b.nrr - a.nrr);
   const myStandingIdx = sortedStandings.findIndex((r) => r.franchiseId === params.franchiseId);
   const currentStanding =
@@ -465,9 +488,10 @@ export async function getFranchiseHallOfFame(params: {
     };
   });
 
-  return {
+  const resultPayload = {
     franchiseId: params.franchiseId,
     scope,
+    cacheKey,
     leagueName: leagueRow?.name || 'IPL Season',
     seasonName: leagueRow?.seasonName || 'TATA IPL',
     currentStanding,
@@ -499,4 +523,9 @@ export async function getFranchiseHallOfFame(params: {
       seasonTimeline,
     },
   };
+  franchiseHistoryCache.set(cacheKey, {
+    data: resultPayload,
+    expiresAt: Date.now() + CACHE_TTL_MS,
+  });
+  return resultPayload;
 }

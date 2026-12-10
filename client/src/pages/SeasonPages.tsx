@@ -370,6 +370,11 @@ export function FixturesPage() {
                       <span>{simmingMode === fx.id ? 'Simulating...' : 'Simulate Match'}</span>
                     </button>
                   </div>
+                ) : !isMine ? (
+                  <div className="flex items-center gap-1.5 py-1.5 px-2.5 rounded bg-slate-900/80 border border-slate-800 text-[11px] text-slate-400">
+                    <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <span>Other franchise fixture</span>
+                  </div>
                 ) : (
                   <div className="flex gap-2">
                     {fx.status === 'SCHEDULED' || fx.status === 'AWAITING_HUMAN' ? (

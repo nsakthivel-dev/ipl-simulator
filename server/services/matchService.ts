@@ -23,6 +23,7 @@ import {
   auditEvents,
 } from '../db/schema.js';
 import { FRANCHISE_BY_ID, type AIPersonality } from '../../shared/franchises.js';
+import { invalidateFranchiseHistoryCache } from './franchiseHistoryService.js';
 import type {
   BatterApproach,
   CompetitionRules,
@@ -1508,6 +1509,7 @@ async function finalizeCompletedMatch(state: LiveMatchState, ctx: MatchEngineCon
       })
       .where(eq(playerSeasonStats.id, st.id));
   }
+  invalidateFranchiseHistoryCache(fx.leagueId);
 
   const totalInnRuns = inningsList.reduce((s, i) => s + i.runs, 0);
   const totalInnBalls = inningsList.reduce((s, i) => s + Math.max(1, i.legalBalls), 0);

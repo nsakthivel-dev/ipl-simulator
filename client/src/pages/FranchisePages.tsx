@@ -74,11 +74,16 @@ export function MyFranchisePage() {
   const [overview, setOverview] = useState<any | null>(null);
   const [squad, setSquad] = useState<any | null>(null);
   const [hof, setHof] = useState<any | null>(null);
-  const [scope, setScope] = useState<'all_time' | 'current_season'>('all_time');
+  const [scope, setScope] = useState<'all_time' | 'current_season'>('current_season');
   const [selectedSeasonId, setSelectedSeasonId] = useState<string>('');
   const [showAllSignings, setShowAllSignings] = useState(false);
   const [showAllBatters, setShowAllBatters] = useState(false);
   const [showAllBowlers, setShowAllBowlers] = useState(false);
+
+  useEffect(() => {
+    setScope('current_season');
+    setSelectedSeasonId('');
+  }, [leagueId]);
 
   useEffect(() => {
     if (!leagueId) return;

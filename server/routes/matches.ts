@@ -27,14 +27,31 @@ async function verifyCanControlMatch(fixtureId: string, userId: string): Promise
   const db = await getDb();
   const fxRows = await db.select().from(fixtures).where(eq(fixtures.id, fixtureId));
   const fx = fxRows[0];
-  if (!fx) throw new Error('Fixture not found');
+  if (!fx) {
+    const err = new Error('Fixture not found');
+    (err as any).status = 404;
+    throw err;
+  }
 
   const parts = await db
     .select()
     .from(leagueParticipants)
     .where(and(eq(leagueParticipants.leagueId, fx.leagueId), eq(leagueParticipants.userId, userId)));
   const myPart = parts[0];
-  if (!myPart) throw new Error('Unauthorized: not a participant of this league');
+  if (!myPart) {
+    const err = new Error('Unauthorized: not a participant of this league');
+    (err as any).status = 403;
+    throw err;
+  }
+
+  const isParticipantInFixture =
+    Boolean(myPart.franchiseId) &&
+    (myPart.franchiseId === fx.homeFranchiseId || myPart.franchiseId === fx.awayFranchiseId);
+  if (!isParticipantInFixture) {
+    const err = new Error('This fixture does not belong to your franchise. You can access matches involving your own team.');
+    (err as any).status = 403;
+    throw err;
+  }
 
   const allParts = await db
     .select()
@@ -71,10 +88,12 @@ matchesRouter.get('/league/:leagueId/active', requireAuth, async (req, res) => {
 
 matchesRouter.get('/:fixtureId/toss', requireAuth, async (req, res) => {
   try {
-    const status = await getTossStatus(String(req.params.fixtureId));
+    const fixtureId = String(req.params.fixtureId);
+    await verifyCanControlMatch(fixtureId, req.user!.id);
+    const status = await getTossStatus(fixtureId);
     res.json(status);
   } catch (err: any) {
-    res.status(404).json({ error: err.message });
+    res.status(err.status || 404).json({ error: err.message });
   }
 });
 
@@ -108,7 +127,9 @@ matchesRouter.post('/:fixtureId/toss/decision', requireAuth, async (req, res) =>
 
 matchesRouter.get('/:fixtureId', requireAuth, async (req, res) => {
   try {
-    const { state } = await startOrGetMatch(String(req.params.fixtureId));
+    const fixtureId = String(req.params.fixtureId);
+    await verifyCanControlMatch(fixtureId, req.user!.id);
+    const { state } = await startOrGetMatch(fixtureId);
     const db = await getDb();
     const allDeliveries = await db
       .select()
@@ -250,7 +271,7 @@ matchesRouter.get('/:fixtureId', requireAuth, async (req, res) => {
       recommendation,
     });
   } catch (err: any) {
-    res.status(404).json({ error: err.message });
+    res.status(err.status || 404).json({ error: err.message });
   }
 });
 

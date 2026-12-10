@@ -420,7 +420,7 @@ leaguesRouter.get('/:leagueId/franchise/:franchiseId/hall-of-fame', requireAuth,
     return;
   }
   try {
-    const scope = req.query.scope === 'current_season' ? 'current_season' : 'all_time';
+    const scope = req.query.scope === 'all_time' ? 'all_time' : 'current_season';
     const seasonLeagueId =
       typeof req.query.seasonLeagueId === 'string' && req.query.seasonLeagueId
         ? req.query.seasonLeagueId
@@ -454,11 +454,28 @@ leaguesRouter.post('/:leagueId/squad/:franchiseId/xi', requireAuth, async (req, 
     return;
   }
 
+  const leagueId = String(req.params.leagueId);
+  const franchiseId = String(req.params.franchiseId);
+  const access = await requireLeagueParticipant(leagueId, req.user!.id);
+  if (!access || access.franchiseId !== franchiseId) {
+    res.status(403).json({ error: 'You can only update Playing XI for your own franchise.' });
+    return;
+  }
+  if (parsed.data.fixtureId) {
+    const db = await getDb();
+    const fxRows = await db.select().from(fixtures).where(eq(fixtures.id, parsed.data.fixtureId));
+    const fx = fxRows[0];
+    if (!fx || fx.leagueId !== leagueId || (fx.homeFranchiseId !== franchiseId && fx.awayFranchiseId !== franchiseId)) {
+      res.status(403).json({ error: 'This fixture does not belong to your franchise. You can access matches involving your own team.' });
+      return;
+    }
+  }
+
   try {
     const result = await savePlayingXIAndTactics({
-      leagueId: String(req.params.leagueId),
+      leagueId,
       fixtureId: parsed.data.fixtureId,
-      franchiseId: String(req.params.franchiseId),
+      franchiseId,
       userId: req.user!.id,
       playerIds: parsed.data.playerIds,
       battingOrder: parsed.data.battingOrder,
@@ -475,12 +492,32 @@ leaguesRouter.post('/:leagueId/squad/:franchiseId/xi', requireAuth, async (req, 
 
 leaguesRouter.get('/:leagueId/fixtures/:fixtureId/prep', requireAuth, async (req, res) => {
   const db = await getDb();
-  const fxRows = await db.select().from(fixtures).where(eq(fixtures.id, String(req.params.fixtureId)));
+  const leagueId = String(req.params.leagueId);
+  const fixtureId = String(req.params.fixtureId);
+  const fxRows = await db.select().from(fixtures).where(eq(fixtures.id, fixtureId));
   const fx = fxRows[0];
-  if (!fx) {
+  if (!fx || fx.leagueId !== leagueId) {
     res.status(404).json({ error: 'Fixture not found' });
     return;
   }
+
+  const parts = await db
+    .select()
+    .from(leagueParticipants)
+    .where(eq(leagueParticipants.leagueId, fx.leagueId));
+  const myPart = parts.find((p) => p.userId === req.user!.id);
+  if (
+    !myPart ||
+    !myPart.franchiseId ||
+    (myPart.franchiseId !== fx.homeFranchiseId && myPart.franchiseId !== fx.awayFranchiseId)
+  ) {
+    res.status(403).json({
+      error: 'This fixture does not belong to your franchise. You can access matches involving your own team.',
+      code: 'FIXTURE_ACCESS_FORBIDDEN',
+    });
+    return;
+  }
+
   const condRows = await db
     .select()
     .from(matchConditions)
@@ -490,11 +527,6 @@ leaguesRouter.get('/:leagueId/fixtures/:fixtureId/prep', requireAuth, async (req
   const mRows = await db.select().from(matches).where(eq(matches.fixtureId, fx.id));
   const existingSnap = mRows[0]?.stateSnapshot as any;
 
-  const parts = await db
-    .select()
-    .from(leagueParticipants)
-    .where(eq(leagueParticipants.leagueId, fx.leagueId));
-  const myPart = parts.find((p) => p.userId === req.user!.id);
   const homePart = parts.find((p) => p.franchiseId === fx.homeFranchiseId);
 
   const pitchPermission = evaluatePitchPermission({
@@ -543,6 +575,23 @@ leaguesRouter.post('/:leagueId/fixtures/:fixtureId/prep/auto-bowling-plan', requ
   const leagueId = String(req.params.leagueId);
   const fixtureId = String(req.params.fixtureId);
 
+  const fxCheck = await db.select().from(fixtures).where(eq(fixtures.id, fixtureId));
+  const fxRow = fxCheck[0];
+  const access = await requireLeagueParticipant(leagueId, req.user!.id);
+  if (
+    !fxRow ||
+    fxRow.leagueId !== leagueId ||
+    !access ||
+    !access.franchiseId ||
+    access.franchiseId !== parsed.data.franchiseId ||
+    (access.franchiseId !== fxRow.homeFranchiseId && access.franchiseId !== fxRow.awayFranchiseId)
+  ) {
+    res.status(403).json({
+      error: 'This fixture does not belong to your franchise. You can access matches involving your own team.',
+    });
+    return;
+  }
+
   const ls = await db.select().from(leagues).where(eq(leagues.id, leagueId));
   const league = ls[0];
   if (!league) {
@@ -579,9 +628,10 @@ leaguesRouter.post('/:leagueId/fixtures/:fixtureId/prep/pitch', requireAuth, asy
     return;
   }
   const db = await getDb();
+  const leagueId = String(req.params.leagueId);
   const fxRows = await db.select().from(fixtures).where(eq(fixtures.id, String(req.params.fixtureId)));
   const fx = fxRows[0];
-  if (!fx) {
+  if (!fx || fx.leagueId !== leagueId) {
     res.status(404).json({ error: 'Fixture not found' });
     return;
   }
@@ -591,6 +641,17 @@ leaguesRouter.post('/:leagueId/fixtures/:fixtureId/prep/pitch', requireAuth, asy
     .from(leagueParticipants)
     .where(eq(leagueParticipants.leagueId, fx.leagueId));
   const myPart = parts.find((p) => p.userId === req.user!.id);
+  if (
+    !myPart ||
+    !myPart.franchiseId ||
+    (myPart.franchiseId !== fx.homeFranchiseId && myPart.franchiseId !== fx.awayFranchiseId)
+  ) {
+    res.status(403).json({
+      error: 'This fixture does not belong to your franchise. You can access matches involving your own team.',
+      code: 'FIXTURE_ACCESS_FORBIDDEN',
+    });
+    return;
+  }
   const homePart = parts.find((p) => p.franchiseId === fx.homeFranchiseId);
   const mRows = await db.select().from(matches).where(eq(matches.fixtureId, fx.id));
   const existingSnap = mRows[0]?.stateSnapshot as any;
