@@ -45,6 +45,13 @@ export function setupSocketHandlers(io: SocketIOServer) {
     socket.on('match:join', ({ fixtureId }: { fixtureId: string }) => {
       if (!fixtureId) return;
       socket.join(`match:${fixtureId}`);
+      if (user) {
+        io.to(`match:${fixtureId}`).emit('match:presence', {
+          fixtureId,
+          userId: user.id,
+          isConnected: true,
+        });
+      }
     });
 
     socket.on('disconnect', async () => {

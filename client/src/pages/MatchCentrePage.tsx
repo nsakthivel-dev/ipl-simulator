@@ -74,6 +74,10 @@ export function MatchCentrePage() {
   const [showResumePrompt, setShowResumePrompt] = useState(false);
   const [isOffline, setIsOffline] = useState(typeof navigator !== 'undefined' ? !navigator.onLine : false);
   const [mobileTab, setMobileTab] = useState<'field' | 'batting' | 'bowling'>('field');
+  const [pvpSecondsLeft, setPvpSecondsLeft] = useState<number>(30);
+  const [pvpDeliveryType, setPvpDeliveryType] = useState<string>('stock');
+  const [pvpOverStrategy, setPvpOverStrategy] = useState<string>('attacking');
+  const timeoutFiredKeyRef = useRef<string | null>(null);
   const initialLoadDoneRef = useRef(false);
   const busyRef = useRef(false);
 
@@ -282,6 +286,66 @@ export function MatchCentrePage() {
       return false;
     }
   };
+
+  const handlePvpDecision = async (payload: {
+    role: 'batting' | 'bowling';
+    action: 'play_ball' | 'skip_ball' | 'skip_over' | 'choose_ball' | 'choose_over';
+    intent?: BatterApproach;
+    deliveryType?: string;
+    overStrategy?: string;
+  }) => {
+    if (!fixtureId || busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setTacticError('');
+    try {
+      const res = await apiFetch<{ match: LiveMatchState; newDeliveries: DeliveryRecord[] }>(
+        `/api/matches/${fixtureId}/pvp/decision`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      );
+      setMatch(res.match);
+      if (res.newDeliveries?.length) {
+        setDeliveries((prev) => reconcileDeliveries(prev, res.newDeliveries, 'merge'));
+      }
+    } catch (err: any) {
+      setTacticError(err?.message || 'Failed to submit PvP decision');
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!match?.pvpSync?.enabled || !match.pvpSync.deadlineAt || match.status === 'completed' || match.status === 'paused') {
+      return;
+    }
+    const deliveryKey = match.pvpSync.deliveryKey;
+    const deadlineMs = Date.parse(match.pvpSync.deadlineAt);
+    const updateTimer = () => {
+      const rem = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));
+      setPvpSecondsLeft(rem);
+      if (rem === 0 && timeoutFiredKeyRef.current !== deliveryKey && fixtureId) {
+        timeoutFiredKeyRef.current = deliveryKey;
+        apiFetch<{ match: LiveMatchState; newDeliveries: DeliveryRecord[]; timedOut: boolean }>(
+          `/api/matches/${fixtureId}/pvp/timeout`,
+          { method: 'POST', body: JSON.stringify({}) }
+        )
+          .then((res) => {
+            if (res?.match) setMatch(res.match);
+            if (res?.newDeliveries?.length) {
+              setDeliveries((prev) => reconcileDeliveries(prev, res.newDeliveries, 'merge'));
+            }
+          })
+          .catch(() => {});
+      }
+    };
+    updateTimer();
+    const id = setInterval(updateTimer, 500);
+    return () => clearInterval(id);
+  }, [match?.pvpSync?.enabled, match?.pvpSync?.deadlineAt, match?.pvpSync?.deliveryKey, match?.status, fixtureId]);
 
   const handleRetrySave = async () => {
     if (!fixtureId) return;
@@ -916,7 +980,145 @@ export function MatchCentrePage() {
               )}
             </div>
 
-            {match.status !== 'completed' && (
+            {match.status !== 'completed' && match.pvpSync?.enabled ? (
+              <div className="w-full space-y-3 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-950/90 border border-amber-500/30 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold uppercase text-[10px]">
+                      Online PvP
+                    </span>
+                    <span className="text-slate-300 font-semibold">
+                      {myFranchiseId === inn.battingFranchiseId ? 'You are BATTING' : 'You are BOWLING'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="text-[11px] text-slate-400">
+                      {myFranchiseId === inn.battingFranchiseId
+                        ? match.pvpSync.bowlingDecision
+                          ? 'Bowler ready'
+                          : 'Waiting for bowler...'
+                        : match.pvpSync.battingDecision
+                        ? 'Batter ready'
+                        : 'Waiting for batter...'}
+                    </span>
+                    <span className={`font-mono font-extrabold px-2 py-0.5 rounded ${pvpSecondsLeft <= 5 ? 'bg-rose-500/20 text-rose-300' : 'bg-slate-800 text-amber-300'}`}>
+                      {pvpSecondsLeft}s
+                    </span>
+                  </div>
+                </div>
+
+                {match.pvpSync.lastAutoNote && (
+                  <div className="px-3 py-1.5 rounded bg-sky-500/10 border border-sky-500/30 text-[11px] text-sky-200">
+                    {match.pvpSync.lastAutoNote}
+                  </div>
+                )}
+
+                {myFranchiseId === inn.battingFranchiseId ? (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-3 gap-2">
+                      <button
+                        type="button"
+                        disabled={busy || Boolean(match.pvpSync.battingDecision)}
+                        onClick={() =>
+                          handlePvpDecision({
+                            role: 'batting',
+                            action: 'play_ball',
+                            intent: ((inn.strikerId ? batTactics?.batterApproaches?.[inn.strikerId] : undefined) || 'Balanced') as BatterApproach,
+                          })
+                        }
+                        className="py-2 px-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center justify-center gap-1"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        {match.pvpSync.battingDecision ? 'Ready' : 'Play Ball'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || Boolean(match.pvpSync.battingDecision)}
+                        onClick={() => handlePvpDecision({ role: 'batting', action: 'skip_ball' })}
+                        className="py-2 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white font-semibold text-xs"
+                      >
+                        Skip Ball
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handlePvpDecision({ role: 'batting', action: 'skip_over' })}
+                        className="py-2 px-2 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center justify-center gap-1"
+                      >
+                        <SkipForward className="w-3.5 h-3.5" /> Skip Over
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap gap-2">
+                      <select
+                        value={pvpDeliveryType}
+                        onChange={(e) => setPvpDeliveryType(e.target.value)}
+                        className="flex-1 min-w-[140px] px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                      >
+                        {getSupportedVariationsForBowler(
+                          inn.currentBowlerId && playerLiveMeta[inn.currentBowlerId]
+                            ? playerLiveMeta[inn.currentBowlerId]
+                            : {
+                                id: inn.currentBowlerId || 'bowler',
+                                bowlingStyle: 'Right Arm Medium Fast' as BowlingStyle,
+                                attributes: {} as any,
+                                overallRating: 75,
+                              }
+                        ).map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={busy || Boolean(match.pvpSync.bowlingDecision)}
+                        onClick={() =>
+                          handlePvpDecision({
+                            role: 'bowling',
+                            action: 'choose_ball',
+                            deliveryType: pvpDeliveryType,
+                          })
+                        }
+                        className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs"
+                      >
+                        {match.pvpSync.bowlingDecision ? 'Locked' : 'Choose Ball'}
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <select
+                        value={pvpOverStrategy}
+                        onChange={(e) => setPvpOverStrategy(e.target.value)}
+                        className="flex-1 min-w-[140px] px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                      >
+                        <option value="attacking">Attacking Over</option>
+                        <option value="defensive">Defensive Over</option>
+                        <option value="pace_variation">Pace Variation</option>
+                        <option value="spin_control">Spin Control</option>
+                        <option value="wicket_taking">Wicket-Taking Strategy</option>
+                        <option value="economy">Economy-Focused</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={busy || Boolean(match.pvpSync.bowlingDecision)}
+                        onClick={() =>
+                          handlePvpDecision({
+                            role: 'bowling',
+                            action: 'choose_over',
+                            overStrategy: pvpOverStrategy,
+                          })
+                        }
+                        className="px-3.5 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-bold text-xs"
+                      >
+                        Choose Over
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : match.status !== 'completed' && (
               <div className="w-full space-y-2 pt-1">
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   <button
@@ -1070,7 +1272,145 @@ export function MatchCentrePage() {
             })()}
 
             <div className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-2">
-              {match.status !== 'completed' && (userIsBatting || userIsBowling) && (
+              {match.status !== 'completed' && match.pvpSync?.enabled ? (
+              <div className="w-full space-y-3 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-950/90 border border-amber-500/30 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold uppercase text-[10px]">
+                      Online PvP
+                    </span>
+                    <span className="text-slate-300 font-semibold">
+                      {myFranchiseId === inn.battingFranchiseId ? 'You are BATTING' : 'You are BOWLING'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="text-[11px] text-slate-400">
+                      {myFranchiseId === inn.battingFranchiseId
+                        ? match.pvpSync.bowlingDecision
+                          ? 'Bowler ready'
+                          : 'Waiting for bowler...'
+                        : match.pvpSync.battingDecision
+                        ? 'Batter ready'
+                        : 'Waiting for batter...'}
+                    </span>
+                    <span className={`font-mono font-extrabold px-2 py-0.5 rounded ${pvpSecondsLeft <= 5 ? 'bg-rose-500/20 text-rose-300' : 'bg-slate-800 text-amber-300'}`}>
+                      {pvpSecondsLeft}s
+                    </span>
+                  </div>
+                </div>
+
+                {match.pvpSync.lastAutoNote && (
+                  <div className="px-3 py-1.5 rounded bg-sky-500/10 border border-sky-500/30 text-[11px] text-sky-200">
+                    {match.pvpSync.lastAutoNote}
+                  </div>
+                )}
+
+                {myFranchiseId === inn.battingFranchiseId ? (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-3 gap-2">
+                      <button
+                        type="button"
+                        disabled={busy || Boolean(match.pvpSync.battingDecision)}
+                        onClick={() =>
+                          handlePvpDecision({
+                            role: 'batting',
+                            action: 'play_ball',
+                            intent: ((inn.strikerId ? batTactics?.batterApproaches?.[inn.strikerId] : undefined) || 'Balanced') as BatterApproach,
+                          })
+                        }
+                        className="py-2 px-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center justify-center gap-1"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        {match.pvpSync.battingDecision ? 'Ready' : 'Play Ball'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || Boolean(match.pvpSync.battingDecision)}
+                        onClick={() => handlePvpDecision({ role: 'batting', action: 'skip_ball' })}
+                        className="py-2 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white font-semibold text-xs"
+                      >
+                        Skip Ball
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handlePvpDecision({ role: 'batting', action: 'skip_over' })}
+                        className="py-2 px-2 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center justify-center gap-1"
+                      >
+                        <SkipForward className="w-3.5 h-3.5" /> Skip Over
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap gap-2">
+                      <select
+                        value={pvpDeliveryType}
+                        onChange={(e) => setPvpDeliveryType(e.target.value)}
+                        className="flex-1 min-w-[140px] px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                      >
+                        {getSupportedVariationsForBowler(
+                          inn.currentBowlerId && playerLiveMeta[inn.currentBowlerId]
+                            ? playerLiveMeta[inn.currentBowlerId]
+                            : {
+                                id: inn.currentBowlerId || 'bowler',
+                                bowlingStyle: 'Right Arm Medium Fast' as BowlingStyle,
+                                attributes: {} as any,
+                                overallRating: 75,
+                              }
+                        ).map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={busy || Boolean(match.pvpSync.bowlingDecision)}
+                        onClick={() =>
+                          handlePvpDecision({
+                            role: 'bowling',
+                            action: 'choose_ball',
+                            deliveryType: pvpDeliveryType,
+                          })
+                        }
+                        className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs"
+                      >
+                        {match.pvpSync.bowlingDecision ? 'Locked' : 'Choose Ball'}
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <select
+                        value={pvpOverStrategy}
+                        onChange={(e) => setPvpOverStrategy(e.target.value)}
+                        className="flex-1 min-w-[140px] px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                      >
+                        <option value="attacking">Attacking Over</option>
+                        <option value="defensive">Defensive Over</option>
+                        <option value="pace_variation">Pace Variation</option>
+                        <option value="spin_control">Spin Control</option>
+                        <option value="wicket_taking">Wicket-Taking Strategy</option>
+                        <option value="economy">Economy-Focused</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={busy || Boolean(match.pvpSync.bowlingDecision)}
+                        onClick={() =>
+                          handlePvpDecision({
+                            role: 'bowling',
+                            action: 'choose_over',
+                            overStrategy: pvpOverStrategy,
+                          })
+                        }
+                        className="px-3.5 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-bold text-xs"
+                      >
+                        Choose Over
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : match.status !== 'completed' && (userIsBatting || userIsBowling) && (
               <div className="space-y-2 pt-1.5 border-t border-slate-800 text-xs">
                 {userIsBatting && (
                   <>

@@ -24,12 +24,14 @@ import {
 } from '../db/schema.js';
 import { FRANCHISE_BY_ID, type AIPersonality } from '../../shared/franchises.js';
 import type {
+  BatterApproach,
   CompetitionRules,
   DeliveryRecord,
   LiveMatchState,
   MatchConditions,
   MatchTacticsPlan,
   PlayerSummary,
+  PvpOverStrategy,
 } from '../../shared/types.js';
 import { DEFAULT_COMPETITION_RULES } from '../../shared/types.js';
 import { getSquadPlayersForFranchise } from './leagueService.js';
@@ -38,6 +40,8 @@ import { buildDefaultTactics } from '../engine/tactics.js';
 import { getMatchPhase, validateFieldPlacement } from '../engine/fielding.js';
 import { validateBowlerEligibility } from '../engine/bowlingEligibility.js';
 import {
+  getDefaultLiveBowlingTactics,
+  getSupportedVariationsForBowler,
   mapVariationToLegacyStrategy,
   validateLiveBowlingTactics,
 } from '../../shared/bowlingCapabilities.js';
@@ -214,6 +218,15 @@ export async function resolveToss(params: {
     }
 
     const parts = await db.select().from(leagueParticipants).where(eq(leagueParticipants.leagueId, fx.leagueId));
+    const homePart = parts.find((p) => p.franchiseId === fx.homeFranchiseId);
+    const awayPart = parts.find((p) => p.franchiseId === fx.awayFranchiseId);
+    const isPvP = Boolean(homePart && !homePart.isAI && awayPart && !awayPart.isAI);
+    if (isPvP && params.franchiseId !== fx.homeFranchiseId) {
+      const err: any = new Error('Only the home captain can call Heads or Tails in an online PvP match');
+      err.status = 403;
+      throw err;
+    }
+
     const callerFranchiseId = params.franchiseId || fx.awayFranchiseId;
     const call: 'Heads' | 'Tails' = params.call === 'Tails' ? 'Tails' : 'Heads';
     const matchId = existingMatches[0]?.id || `mt_${crypto.randomUUID()}`;
@@ -280,7 +293,9 @@ export async function confirmTossDecision(params: {
     return { match: snap, tossState: snap.tossState, idempotent: true };
   }
   if (params.franchiseId && snap.tossState.winnerFranchiseId !== params.franchiseId) {
-    throw new Error('Only the toss-winning captain can choose to bat or bowl');
+    const err: any = new Error('Only the toss-winning captain can choose to bat or bowl');
+    err.status = 403;
+    throw err;
   }
 
   const { ctx } = await startOrGetMatch(params.fixtureId);
@@ -429,6 +444,25 @@ export async function startOrGetMatch(
   });
   const dbStatus = initOptions?.initialStatus || 'in_progress';
   state.status = dbStatus === 'scheduled' ? 'scheduled' : 'in_progress';
+
+  if (!homeSetup.isAI && !awaySetup.isAI) {
+    const parts = await db.select().from(leagueParticipants).where(eq(leagueParticipants.leagueId, fx.leagueId));
+    const homePart = parts.find((p) => p.franchiseId === fx.homeFranchiseId);
+    const awayPart = parts.find((p) => p.franchiseId === fx.awayFranchiseId);
+    const timerSeconds = (rules as CompetitionRules & { decisionTimerSeconds?: number }).decisionTimerSeconds || 30;
+    state.pvpSync = {
+      enabled: true,
+      homeUserId: homePart?.userId ?? null,
+      awayUserId: awayPart?.userId ?? null,
+      deliveryKey: '1:0',
+      timerSeconds,
+      deadlineAt: new Date(Date.now() + timerSeconds * 1000).toISOString(),
+      battingDecision: null,
+      bowlingDecision: null,
+      activeOverStrategy: null,
+      lastAutoNote: null,
+    };
+  }
 
   await db.insert(matches).values({
     id: matchId,
@@ -716,6 +750,422 @@ export async function stepMatch(
       }
     }
     return result;
+  });
+}
+
+function getDeliveryKeyForState(state: LiveMatchState): string {
+  const inn = state.currentInnings === 1 ? state.innings1 : state.innings2;
+  return `${state.currentInnings}:${inn?.legalBalls ?? 0}:${state.recentDeliveries.length}`;
+}
+
+function mapOverStrategyToVariationAndLength(
+  strategy: PvpOverStrategy,
+  bowler: Pick<PlayerSummary, 'id' | 'bowlingStyle' | 'attributes' | 'overallRating'>
+): { variationId: string; length: 'yorker' | 'full' | 'good' | 'back_of_length' | 'short' } {
+  const supported = getSupportedVariationsForBowler(bowler);
+  const pickFirst = (preferred: string[]) =>
+    preferred.find((id) => supported.some((s) => s.id === id)) || supported[0]?.id || 'stock';
+
+  switch (strategy) {
+    case 'attacking':
+      return { variationId: pickFirst(['outswing', 'inswing', 'top_spinner', 'googly', 'stock']), length: 'full' };
+    case 'defensive':
+      return { variationId: pickFirst(['back_of_a_length_seam', 'arm_ball', 'off_cutter', 'stock']), length: 'good' };
+    case 'pace_variation':
+      return { variationId: pickFirst(['slower_ball', 'off_cutter', 'leg_cutter', 'knuckle_ball', 'stock']), length: 'back_of_length' };
+    case 'spin_control':
+      return { variationId: pickFirst(['arm_ball', 'slider', 'stock']), length: 'good' };
+    case 'wicket_taking':
+      return { variationId: pickFirst(['yorker', 'bouncer', 'googly', 'doosra', 'carrom_ball', 'stock']), length: 'full' };
+    case 'economy':
+      return { variationId: pickFirst(['yorker', 'off_cutter', 'arm_ball', 'stock']), length: 'good' };
+  }
+}
+
+function applyPvpTacticsToState(
+  state: LiveMatchState,
+  ctx: MatchEngineContext,
+  battingIntent?: BatterApproach,
+  deliveryType?: string,
+  overStrategy?: PvpOverStrategy
+) {
+  const inn = state.currentInnings === 1 ? state.innings1 : state.innings2;
+  if (!inn) return;
+
+  const isHomeBat = inn.battingFranchiseId === state.homeFranchiseId;
+  const batTactics = isHomeBat ? state.homeTactics : state.awayTactics;
+  const bowlTactics = isHomeBat ? state.awayTactics : state.homeTactics;
+
+  if (battingIntent && inn.strikerId) {
+    batTactics.batterApproaches = {
+      ...(batTactics.batterApproaches || {}),
+      [inn.strikerId]: battingIntent,
+    };
+  }
+
+  const bowler = inn.currentBowlerId ? ctx.playersById.get(inn.currentBowlerId) : undefined;
+  if (deliveryType && bowler) {
+    const def = getDefaultLiveBowlingTactics(bowler);
+    bowlTactics.liveBowlingTactics = {
+      ...(bowlTactics.liveBowlingTactics || def),
+      variationId: deliveryType,
+    };
+    bowlTactics.deliveryStrategy = mapVariationToLegacyStrategy(deliveryType);
+  } else if (overStrategy && bowler) {
+    const def = getDefaultLiveBowlingTactics(bowler);
+    const mapped = mapOverStrategyToVariationAndLength(overStrategy, bowler);
+    bowlTactics.liveBowlingTactics = {
+      ...(bowlTactics.liveBowlingTactics || def),
+      variationId: mapped.variationId,
+      length: mapped.length,
+    };
+    bowlTactics.deliveryStrategy = mapVariationToLegacyStrategy(mapped.variationId);
+  }
+}
+
+async function persistPvpCommit(
+  state: LiveMatchState,
+  newDeliveries: DeliveryRecord[],
+  ctx: MatchEngineContext
+) {
+  state.revision = (state.revision || 0) + 1;
+  state.lastSavedAt = new Date().toISOString();
+
+  const db = await getDb();
+  if (newDeliveries.length > 0) {
+    await db
+      .insert(deliveries)
+      .values(
+        newDeliveries.map((d) => ({
+          id: d.id || `del_${state.matchId}_${d.inningsNumber}_${d.sequence}`,
+          matchId: state.matchId,
+          inningsNumber: d.inningsNumber,
+          sequence: d.sequence,
+          over: d.over,
+          ballInOver: d.ballInOver,
+          legalBallNumber: d.legalBallNumber,
+          bowlerId: d.bowlerId,
+          strikerId: d.strikerId,
+          nonStrikerId: d.nonStrikerId,
+          runsBatter: d.runsBatter,
+          runsExtras: d.runsExtras,
+          extraType: d.extraType,
+          isLegal: d.isLegal,
+          isFour: d.isFour,
+          isSix: d.isSix,
+          isWicket: d.isWicket,
+          dismissalType: d.dismissalType,
+          dismissedPlayerId: d.dismissedPlayerId,
+          fielderId: d.fielderId,
+          commentary: d.commentary,
+          totalRunsAfter: d.totalRunsAfter,
+          wicketsAfter: d.wicketsAfter,
+        }))
+      )
+      .onConflictDoNothing();
+  }
+
+  await db
+    .update(matches)
+    .set({
+      currentInnings: state.currentInnings,
+      status: state.status,
+      winnerFranchiseId: state.winnerFranchiseId,
+      marginText: state.marginText,
+      playerOfTheMatchId: state.playerOfTheMatchId,
+      stateSnapshot: state as unknown as Record<string, unknown>,
+      ...(state.status === 'completed' ? { completedAt: new Date() } : {}),
+    })
+    .where(eq(matches.id, state.matchId));
+
+  if (state.status === 'completed') {
+    await finalizeCompletedMatch(state, ctx);
+  }
+}
+
+export async function submitPvpDecision(params: {
+  fixtureId: string;
+  userId: string;
+  franchiseId: string;
+  role: 'batting' | 'bowling';
+  action: 'play_ball' | 'skip_ball' | 'skip_over' | 'choose_ball' | 'choose_over';
+  intent?: BatterApproach;
+  deliveryType?: string;
+  overStrategy?: PvpOverStrategy;
+}): Promise<{ state: LiveMatchState; newDeliveries: DeliveryRecord[]; resolved: boolean }> {
+  return withFixtureStepLock(params.fixtureId, async () => {
+    const { state, ctx } = await startOrGetMatch(params.fixtureId);
+    if (!state.pvpSync?.enabled) {
+      const err: any = new Error('This match is not configured for online PvP synchronization');
+      err.status = 400;
+      throw err;
+    }
+    if (state.status === 'completed') {
+      return { state, newDeliveries: [], resolved: false };
+    }
+
+    const inn = state.currentInnings === 1 ? state.innings1 : state.innings2!;
+    const currentKey = getDeliveryKeyForState(state);
+    if (state.pvpSync.deliveryKey !== currentKey) {
+      state.pvpSync.deliveryKey = currentKey;
+      state.pvpSync.battingDecision = null;
+      state.pvpSync.bowlingDecision = null;
+    }
+
+    const nowIso = new Date().toISOString();
+    const timerSec = state.pvpSync.timerSeconds || 30;
+
+    if (params.role === 'batting') {
+      if (params.franchiseId !== inn.battingFranchiseId) {
+        const err: any = new Error('Only the batting franchise can submit batting decisions');
+        err.status = 403;
+        throw err;
+      }
+
+      if (params.action === 'skip_over') {
+        const startInnings = state.currentInnings;
+        const startOver = Math.floor(inn.legalBalls / 6);
+        let running = state;
+        const allNew: DeliveryRecord[] = [];
+        let safety = 0;
+
+        while (running.status !== 'completed' && running.currentInnings === startInnings && safety < 24) {
+          safety++;
+          const curInn = running.currentInnings === 1 ? running.innings1 : running.innings2!;
+          if (Math.floor(curInn.legalBalls / 6) !== startOver) break;
+          if (curInn.completed) break;
+
+          const activeStrat =
+            running.pvpSync?.activeOverStrategy &&
+            running.pvpSync.activeOverStrategy.inningsNumber === startInnings &&
+            running.pvpSync.activeOverStrategy.overNumber === startOver
+              ? running.pvpSync.activeOverStrategy.strategy
+              : undefined;
+
+          applyPvpTacticsToState(running, ctx, 'Balanced', undefined, activeStrat);
+          const stepRes = simulateNextBall(running, ctx);
+          running = stepRes.state;
+          allNew.push(stepRes.delivery);
+        }
+
+        running.pvpSync = {
+          ...state.pvpSync,
+          deliveryKey: getDeliveryKeyForState(running),
+          deadlineAt:
+            running.status === 'completed'
+              ? null
+              : new Date(Date.now() + timerSec * 1000).toISOString(),
+          battingDecision: null,
+          bowlingDecision: null,
+          activeOverStrategy: null,
+          lastAutoNote: 'Batting side skipped remainder of over (AI resolved deliveries).',
+        };
+
+        await persistPvpCommit(running, allNew, ctx);
+        return { state: running, newDeliveries: allNew, resolved: true };
+      }
+
+      if (state.pvpSync.battingDecision) {
+        return { state, newDeliveries: [], resolved: false };
+      }
+
+      const batAction = params.action === 'skip_ball' ? 'skip_ball' : 'play_ball';
+      state.pvpSync.battingDecision = {
+        action: batAction,
+        intent: batAction === 'skip_ball' ? 'Balanced' : params.intent || 'Balanced',
+        submittedByUserId: params.userId,
+        isAutoDefault: batAction === 'skip_ball',
+        submittedAt: nowIso,
+      };
+    } else {
+      if (params.franchiseId !== inn.bowlingFranchiseId) {
+        const err: any = new Error('Only the bowling franchise can submit bowling decisions');
+        err.status = 403;
+        throw err;
+      }
+      if (state.pvpSync.bowlingDecision) {
+        return { state, newDeliveries: [], resolved: false };
+      }
+
+      const bowler = inn.currentBowlerId ? ctx.playersById.get(inn.currentBowlerId) : undefined;
+      const currentOver = Math.floor(inn.legalBalls / 6);
+
+      if (params.action === 'choose_over') {
+        if (!params.overStrategy) {
+          const err: any = new Error('overStrategy is required for choose_over');
+          err.status = 400;
+          throw err;
+        }
+        state.pvpSync.activeOverStrategy = {
+          inningsNumber: state.currentInnings,
+          overNumber: currentOver,
+          strategy: params.overStrategy,
+        };
+        state.pvpSync.bowlingDecision = {
+          action: 'choose_over',
+          overStrategy: params.overStrategy,
+          submittedByUserId: params.userId,
+          isAutoDefault: false,
+          submittedAt: nowIso,
+        };
+      } else {
+        const deliveryType = params.deliveryType || 'stock';
+        if (bowler) {
+          const supported = getSupportedVariationsForBowler(bowler);
+          if (supported.length > 0 && !supported.some((s) => s.id === deliveryType)) {
+            const err: any = new Error(
+              `Delivery '${deliveryType}' is not supported by ${bowler.name} (${bowler.bowlingStyle})`
+            );
+            err.status = 400;
+            throw err;
+          }
+        }
+        state.pvpSync.bowlingDecision = {
+          action: 'choose_ball',
+          deliveryType,
+          submittedByUserId: params.userId,
+          isAutoDefault: false,
+          submittedAt: nowIso,
+        };
+      }
+    }
+
+    // Check if an active over strategy auto-supplies bowling decision when batting submits
+    const curOver = Math.floor(inn.legalBalls / 6);
+    if (
+      !state.pvpSync.bowlingDecision &&
+      state.pvpSync.activeOverStrategy &&
+      state.pvpSync.activeOverStrategy.inningsNumber === state.currentInnings &&
+      state.pvpSync.activeOverStrategy.overNumber === curOver
+    ) {
+      state.pvpSync.bowlingDecision = {
+        action: 'choose_over',
+        overStrategy: state.pvpSync.activeOverStrategy.strategy,
+        submittedByUserId: state.pvpSync.homeUserId || params.userId,
+        isAutoDefault: false,
+        submittedAt: nowIso,
+      };
+    }
+
+    // If both decisions are present, resolve the delivery atomically!
+    if (state.pvpSync.battingDecision && state.pvpSync.bowlingDecision) {
+      const batDec = state.pvpSync.battingDecision;
+      const bowlDec = state.pvpSync.bowlingDecision;
+
+      applyPvpTacticsToState(
+        state,
+        ctx,
+        batDec.intent,
+        bowlDec.deliveryType,
+        bowlDec.overStrategy
+      );
+
+      const res = simulateNextBall(state, ctx);
+      const nextState = res.state;
+      const nextInn = nextState.currentInnings === 1 ? nextState.innings1 : nextState.innings2;
+      const nextOver = nextInn ? Math.floor(nextInn.legalBalls / 6) : 0;
+      const keepOverStrat =
+        state.pvpSync.activeOverStrategy &&
+        state.pvpSync.activeOverStrategy.inningsNumber === nextState.currentInnings &&
+        state.pvpSync.activeOverStrategy.overNumber === nextOver
+          ? state.pvpSync.activeOverStrategy
+          : null;
+
+      nextState.pvpSync = {
+        ...state.pvpSync,
+        deliveryKey: getDeliveryKeyForState(nextState),
+        deadlineAt:
+          nextState.status === 'completed'
+            ? null
+            : new Date(Date.now() + timerSec * 1000).toISOString(),
+        battingDecision: null,
+        bowlingDecision: null,
+        activeOverStrategy: keepOverStrat,
+        lastAutoNote:
+          batDec.action === 'skip_ball'
+            ? 'Batting player skipped ball — resolved with AI batting response.'
+            : null,
+      };
+
+      await persistPvpCommit(nextState, [res.delivery], ctx);
+      return { state: nextState, newDeliveries: [res.delivery], resolved: true };
+    }
+
+    await persistPvpCommit(state, [], ctx);
+    return { state, newDeliveries: [], resolved: false };
+  });
+}
+
+export async function resolvePvpTimeout(params: {
+  fixtureId: string;
+  forceTimeout?: boolean;
+}): Promise<{ state: LiveMatchState; newDeliveries: DeliveryRecord[]; timedOut: boolean }> {
+  return withFixtureStepLock(params.fixtureId, async () => {
+    const { state, ctx } = await startOrGetMatch(params.fixtureId);
+    if (!state.pvpSync?.enabled || state.status === 'completed') {
+      return { state, newDeliveries: [], timedOut: false };
+    }
+
+    const deadlineMs = state.pvpSync.deadlineAt ? Date.parse(state.pvpSync.deadlineAt) : 0;
+    if (!params.forceTimeout && deadlineMs > Date.now()) {
+      return { state, newDeliveries: [], timedOut: false };
+    }
+
+    const inn = state.currentInnings === 1 ? state.innings1 : state.innings2!;
+    const bowler = inn.currentBowlerId ? ctx.playersById.get(inn.currentBowlerId) : undefined;
+    const nowIso = new Date().toISOString();
+    const notes: string[] = [];
+
+    if (!state.pvpSync.battingDecision) {
+      state.pvpSync.battingDecision = {
+        action: 'play_ball',
+        intent: 'Balanced',
+        submittedByUserId: 'AI_TIMEOUT',
+        isAutoDefault: true,
+        submittedAt: nowIso,
+      };
+      notes.push('Batting decision timed out (AI default applied)');
+    }
+
+    if (!state.pvpSync.bowlingDecision) {
+      const def = bowler
+        ? getDefaultLiveBowlingTactics(bowler)
+        : { variationId: 'stock' };
+      state.pvpSync.bowlingDecision = {
+        action: 'choose_ball',
+        deliveryType: def.variationId,
+        submittedByUserId: 'AI_TIMEOUT',
+        isAutoDefault: true,
+        submittedAt: nowIso,
+      };
+      notes.push('Bowling decision timed out (AI default applied)');
+    }
+
+    applyPvpTacticsToState(
+      state,
+      ctx,
+      state.pvpSync.battingDecision?.intent,
+      state.pvpSync.bowlingDecision?.deliveryType,
+      state.pvpSync.bowlingDecision?.overStrategy
+    );
+
+    const res = simulateNextBall(state, ctx);
+    const nextState = res.state;
+    const timerSec = state.pvpSync.timerSeconds || 30;
+    nextState.pvpSync = {
+      ...state.pvpSync,
+      deliveryKey: getDeliveryKeyForState(nextState),
+      deadlineAt:
+        nextState.status === 'completed'
+          ? null
+          : new Date(Date.now() + timerSec * 1000).toISOString(),
+      battingDecision: null,
+      bowlingDecision: null,
+      lastAutoNote: notes.join(' • '),
+    };
+
+    await persistPvpCommit(nextState, [res.delivery], ctx);
+    return { state: nextState, newDeliveries: [res.delivery], timedOut: true };
   });
 }
 

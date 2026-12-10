@@ -157,34 +157,40 @@ export function MatchTossPage() {
           )}
 
           {!tossState ? (
-            <div className="space-y-4 text-center">
-              <div className="text-xs text-slate-300">Select your coin call before flipping:</div>
-              <div className="flex justify-center gap-3">
-                {(['Heads', 'Tails'] as const).map((side) => (
-                  <button
-                    key={side}
-                    type="button"
-                    onClick={() => setCall(side)}
-                    className={`px-6 py-2.5 rounded-xl font-bold text-sm border transition ${
-                      call === side
-                        ? 'bg-amber-500/20 border-amber-500 text-amber-300'
-                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
-                    }`}
-                  >
-                    {side}
-                  </button>
-                ))}
+            fx.homeControlType === 'HUMAN' && fx.awayControlType === 'HUMAN' && myId !== fx.homeFranchiseId ? (
+              <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 text-center text-xs text-slate-300">
+                Waiting for Home Captain (<span className="font-bold text-amber-400">{home?.name}</span>) to call Heads or Tails...
               </div>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleFlipCoin}
-                className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-extrabold text-sm inline-flex items-center gap-2"
-              >
-                <Coins className="w-4 h-4" />
-                {busy ? 'Flipping...' : 'Flip Coin'}
-              </button>
-            </div>
+            ) : (
+              <div className="space-y-4 text-center">
+                <div className="text-xs text-slate-300">Select your coin call before flipping:</div>
+                <div className="flex justify-center gap-3">
+                  {(['Heads', 'Tails'] as const).map((side) => (
+                    <button
+                      key={side}
+                      type="button"
+                      onClick={() => setCall(side)}
+                      className={`px-6 py-2.5 rounded-xl font-bold text-sm border transition ${
+                        call === side
+                          ? 'bg-amber-500/20 border-amber-500 text-amber-300'
+                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      {side}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleFlipCoin}
+                  className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-extrabold text-sm inline-flex items-center gap-2"
+                >
+                  <Coins className="w-4 h-4" />
+                  {busy ? 'Flipping...' : 'Flip Coin'}
+                </button>
+              </div>
+            )
           ) : !tossState.confirmed ? (
             <div className="space-y-4 text-center">
               <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-1">

@@ -9,10 +9,12 @@ import {
   getActiveMatchForLeague,
   getTossStatus,
   pauseMatch,
+  resolvePvpTimeout,
   resolveToss,
   saveMatchSnapshot,
   startOrGetMatch,
   stepMatch,
+  submitPvpDecision,
   updateLiveTactics,
 } from '../services/matchService.js';
 import { getTacticalRecommendation } from '../engine/tactics.js';
@@ -275,6 +277,73 @@ matchesRouter.post('/:fixtureId/step', requireAuth, async (req, res) => {
       io.to(`match:${fixtureId}`).emit('match:state', { state, newDeliveries });
     }
     res.json({ match: state, newDeliveries });
+  } catch (err: any) {
+    res.status(err.status || 400).json({ error: err.message });
+  }
+});
+
+matchesRouter.post('/:fixtureId/pvp/decision', requireAuth, async (req, res) => {
+  const schema = z.object({
+    role: z.enum(['batting', 'bowling']),
+    action: z.enum(['play_ball', 'skip_ball', 'skip_over', 'choose_ball', 'choose_over']),
+    intent: z.enum(['Anchor', 'Rotate Strike', 'Balanced', 'Boundary Attacker', 'Aggressive Finisher']).optional(),
+    deliveryType: z.string().min(1).max(60).optional(),
+    overStrategy: z
+      .enum(['attacking', 'defensive', 'pace_variation', 'spin_control', 'wicket_taking', 'economy'])
+      .optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid PvP decision payload' });
+    return;
+  }
+
+  try {
+    const fixtureId = String(req.params.fixtureId);
+    const { franchiseId } = await verifyCanControlMatch(fixtureId, req.user!.id);
+    if (!franchiseId) {
+      res.status(403).json({ error: 'No franchise controlled' });
+      return;
+    }
+    const result = await submitPvpDecision({
+      fixtureId,
+      userId: req.user!.id,
+      franchiseId,
+      role: parsed.data.role,
+      action: parsed.data.action,
+      intent: parsed.data.intent,
+      deliveryType: parsed.data.deliveryType,
+      overStrategy: parsed.data.overStrategy,
+    });
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`match:${fixtureId}`).emit('match:state', {
+        state: result.state,
+        newDeliveries: result.newDeliveries,
+      });
+    }
+    res.json({ match: result.state, newDeliveries: result.newDeliveries, resolved: result.resolved });
+  } catch (err: any) {
+    res.status(err.status || 400).json({ error: err.message });
+  }
+});
+
+matchesRouter.post('/:fixtureId/pvp/timeout', requireAuth, async (req, res) => {
+  try {
+    const fixtureId = String(req.params.fixtureId);
+    await verifyCanControlMatch(fixtureId, req.user!.id);
+    const result = await resolvePvpTimeout({
+      fixtureId,
+      forceTimeout: Boolean(req.body?.forceTimeout),
+    });
+    const io = req.app.get('io');
+    if (io && result.timedOut) {
+      io.to(`match:${fixtureId}`).emit('match:state', {
+        state: result.state,
+        newDeliveries: result.newDeliveries,
+      });
+    }
+    res.json({ match: result.state, newDeliveries: result.newDeliveries, timedOut: result.timedOut });
   } catch (err: any) {
     res.status(err.status || 400).json({ error: err.message });
   }

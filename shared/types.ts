@@ -369,6 +369,44 @@ export type MatchDecisionReason =
   | 'MATCH_COMPLETE'
   | 'NONE';
 
+export type PvpOverStrategy =
+  | 'attacking'
+  | 'defensive'
+  | 'pace_variation'
+  | 'spin_control'
+  | 'wicket_taking'
+  | 'economy';
+
+export interface PvpDecisionState {
+  enabled: boolean;
+  homeUserId: string | null;
+  awayUserId: string | null;
+  deliveryKey: string;
+  timerSeconds: number;
+  deadlineAt: string | null;
+  battingDecision: {
+    action: 'play_ball' | 'skip_ball' | 'skip_over';
+    intent?: BatterApproach;
+    submittedByUserId: string;
+    isAutoDefault: boolean;
+    submittedAt: string;
+  } | null;
+  bowlingDecision: {
+    action: 'choose_ball' | 'choose_over';
+    deliveryType?: string;
+    overStrategy?: PvpOverStrategy;
+    submittedByUserId: string;
+    isAutoDefault: boolean;
+    submittedAt: string;
+  } | null;
+  activeOverStrategy?: {
+    inningsNumber: number;
+    overNumber: number;
+    strategy: PvpOverStrategy;
+  } | null;
+  lastAutoNote?: string | null;
+}
+
 export interface LiveMatchState {
   matchId: string;
   leagueId: string;
@@ -380,6 +418,7 @@ export interface LiveMatchState {
   tossWinnerId: string;
   tossDecision: 'bat' | 'bowl';
   tossState?: TossState;
+  pvpSync?: PvpDecisionState;
   conditions: MatchConditions;
   currentInnings: 1 | 2;
   innings1: InningsState;
