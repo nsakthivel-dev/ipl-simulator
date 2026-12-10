@@ -24,6 +24,8 @@ import {
 } from '../db/schema.js';
 import { FRANCHISES, FRANCHISE_BY_ID } from '../../shared/franchises.js';
 import { evaluatePitchPermission } from '../engine/pitchPermissions.js';
+import { generateIntelligentBowlingPlan } from '../engine/bowlingPlanEngine.js';
+import { DEFAULT_COMPETITION_RULES, type CompetitionRules, type MatchConditions } from '../../shared/types.js';
 import { requireAuth } from '../middleware/auth.js';
 import {
   createLeague,
@@ -410,6 +412,47 @@ leaguesRouter.get('/:leagueId/fixtures/:fixtureId/prep', requireAuth, async (req
     tossState: existingSnap?.tossState || null,
     matchStatus: mRows[0]?.status || null,
   });
+});
+
+leaguesRouter.post('/:leagueId/fixtures/:fixtureId/prep/auto-bowling-plan', requireAuth, async (req, res) => {
+  const schema = z.object({
+    franchiseId: z.string().min(1),
+    playerIds: z.array(z.string()).min(11).max(11),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid Playing XI for auto-generating bowling plan.' });
+    return;
+  }
+
+  const db = await getDb();
+  const leagueId = String(req.params.leagueId);
+  const fixtureId = String(req.params.fixtureId);
+
+  const ls = await db.select().from(leagues).where(eq(leagues.id, leagueId));
+  const league = ls[0];
+  if (!league) {
+    res.status(404).json({ error: 'League not found' });
+    return;
+  }
+
+  const condRows = await db.select().from(matchConditions).where(eq(matchConditions.fixtureId, fixtureId));
+  const { players: squadList } = await getSquadPlayersForFranchise(leagueId, parsed.data.franchiseId);
+  const squadMap = new Map(squadList.map((p) => [p.id, p]));
+  const xiPlayers = parsed.data.playerIds.map((id) => squadMap.get(id)).filter(Boolean) as typeof squadList;
+
+  if (xiPlayers.length !== 11) {
+    res.status(400).json({ error: 'All 11 players must belong to the franchise squad.' });
+    return;
+  }
+
+  const plan = generateIntelligentBowlingPlan(
+    xiPlayers,
+    condRows[0] as unknown as MatchConditions | undefined,
+    (league.rules as CompetitionRules) || DEFAULT_COMPETITION_RULES
+  );
+
+  res.json({ plan });
 });
 
 leaguesRouter.post('/:leagueId/fixtures/:fixtureId/prep/pitch', requireAuth, async (req, res) => {

@@ -32,6 +32,7 @@ import { generateDeterministicConditions } from '../engine/conditions.js';
 import { selectAIPlayingXI } from '../engine/aiManager.js';
 import { validatePlayingXI } from '../engine/lineupValidator.js';
 import { validateFieldPlacement } from '../engine/fielding.js';
+import { validatePreMatchBowlingPlan } from '../../shared/bowlingPlan.js';
 import { syncLeagueFixturesControl } from './fixtureEligibility.js';
 
 function makeRoomCode(): string {
@@ -541,6 +542,13 @@ export async function savePlayingXIAndTactics(params: {
       });
       if (!deathCheck.valid) {
         throw new Error(deathCheck.reason || 'Invalid Death Overs field configuration.');
+      }
+    }
+    if (params.tactics.preMatchBowlingPlan) {
+      const xiPlayers = params.playerIds.map((id) => squadMap.get(id)!).filter(Boolean);
+      const planCheck = validatePreMatchBowlingPlan(params.tactics.preMatchBowlingPlan, xiPlayers, rules);
+      if (!planCheck.valid) {
+        throw new Error(planCheck.errors[0] || 'Invalid 20-over bowling plan.');
       }
     }
   }

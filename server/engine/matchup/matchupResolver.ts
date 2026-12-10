@@ -177,9 +177,9 @@ export function resolveBatterBowlerMatchup(params: {
     wicketDelta -= 0.06;
   }
 
-  boundaryDelta += execDiff * 0.22 + adaptationBonus + (executedShot.shot.powerScale - 0.9) * 0.12;
-  wicketDelta += (executedShot.shot.risk - 0.35) * 0.14 - execDiff * 0.18 - adaptationBonus * 0.35;
-  dotDelta -= execDiff * 0.15 + adaptationBonus * 0.4;
+  boundaryDelta += execDiff * 0.22 + adaptationBonus + (executedShot.shot.powerScale - 0.9) * 0.12 + (executedDelivery.boundaryRiskMod - 1);
+  wicketDelta += (executedShot.shot.risk - 0.35) * 0.14 - execDiff * 0.18 - adaptationBonus * 0.35 + (executedDelivery.wicketThreatMod - 1);
+  dotDelta -= execDiff * 0.15 + adaptationBonus * 0.4 - (executedDelivery.dotMod - 1);
 
   // Bounded modifiers so no single matchup guarantees an outcome
   const boundaryMod = Math.max(0.68, Math.min(1.42, 1 + boundaryDelta));

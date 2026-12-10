@@ -36,8 +36,16 @@ import { validateBowlerEligibility } from './bowlingEligibility.js';
 import { chooseNextBowlerForPhase } from './bowlingPlanEngine.js';
 import {
   executeBowlerDelivery,
-  selectBowlerDelivery,
+  selectAIDeliveryTactics,
+  variationToDeliverySpec,
+  type DeliverySpec,
 } from './bowling/deliveryRegistry.js';
+import {
+  BOWLING_LINE_LABELS,
+  getBowlingArm,
+  validateLiveBowlingTactics,
+  VARIATION_BY_ID,
+} from '../../shared/bowlingCapabilities.js';
 import {
   executeBatterShot,
   selectBatterShot,
@@ -108,12 +116,17 @@ export function createInningsState(
 
   const opener1 = battingSetup.battingOrder[0];
   const opener2 = battingSetup.battingOrder[1];
-  const validOpeningBowler = bowlingSetup.tactics.openingBowlers.find((id) =>
-    bowlers.some((b) => b.id === id)
-  );
+  const plannedOver1 = bowlingSetup.tactics.preMatchBowlingPlan?.assignments?.find((a) => a.overNumber === 1)?.bowlerId;
+  const plannedOver2 = bowlingSetup.tactics.preMatchBowlingPlan?.assignments?.find((a) => a.overNumber === 2)?.bowlerId;
+  const validOpeningBowler =
+    (plannedOver1 && bowlers.some((b) => b.id === plannedOver1) ? plannedOver1 : undefined) ||
+    bowlingSetup.tactics.openingBowlers.find((id) => bowlers.some((b) => b.id === id));
   const openingBowler =
     validOpeningBowler || bowlers[0]?.id || bowlingSetup.xiPlayers[0].id;
   const secondOpeningBowler =
+    (plannedOver2 && plannedOver2 !== openingBowler && bowlers.some((b) => b.id === plannedOver2)
+      ? plannedOver2
+      : undefined) ||
     bowlingSetup.tactics.openingBowlers.find((id) => id !== openingBowler && bowlers.some((b) => b.id === id)) ||
     bowlers.find((b) => b.id !== openingBowler)?.id ||
     openingBowler;
@@ -228,7 +241,8 @@ export function selectNextBowler(
   tactics: MatchTacticsPlan,
   rules: CompetitionRules,
   striker?: PlayerSummary | null,
-  conditions?: MatchConditions
+  conditions?: MatchConditions,
+  recentDeliveries?: DeliveryRecord[]
 ): string {
   const over = Math.floor(innings.legalBalls / 6);
   const phase = getPhase(over, rules.powerplayOvers);
@@ -242,6 +256,11 @@ export function selectNextBowler(
     rules,
     striker,
     conditions,
+    recentDeliveries,
+    inningsNumber: innings.inningsNumber,
+    target: innings.target,
+    runs: innings.runs,
+    isAI: bowlingSetup.isAI,
   });
 }
 
@@ -384,7 +403,8 @@ export function simulateNextBall(
         bowlTactics,
         rules,
         striker,
-        nextState.conditions
+        nextState.conditions,
+        nextState.recentDeliveries
       );
       preCheck = validateBowlerEligibility(nextState, innings, candidateBowlerId, over, {
         fieldingXI: bowlingSetup.xiPlayers,
@@ -523,23 +543,75 @@ export function simulateNextBall(
   }
 
   // Trait-driven delivery selection, shot selection, execution, repetition & matchup resolution
-  const deliverySpec = selectBowlerDelivery({
-    bowler,
-    striker,
-    phase,
-    strategy: bowlTactics.deliveryStrategy,
-    recentDeliveries: nextState.recentDeliveries,
-    inningsNumber: innings.inningsNumber,
-    over,
-    rng,
-  });
+  const bowlingArm = getBowlingArm(bowler.bowlingStyle) ?? 'Right Arm';
+  let deliverySpec: DeliverySpec;
+  let chosenLine = validateLiveBowlingTactics(bowler, bowlTactics.liveBowlingTactics).line;
+  let chosenLength = validateLiveBowlingTactics(bowler, bowlTactics.liveBowlingTactics).length;
+  let chosenPosition = validateLiveBowlingTactics(bowler, bowlTactics.liveBowlingTactics).position;
+
+  if (bowlingSetup.isAI) {
+    const aiDelivery = selectAIDeliveryTactics({
+      bowler,
+      striker,
+      phase,
+      strategy: bowlTactics.deliveryStrategy,
+      recentDeliveries: nextState.recentDeliveries,
+      inningsNumber: innings.inningsNumber,
+      over,
+      conditions: nextState.conditions,
+      fieldPositions: fieldValidation.positions,
+      requiredRunRate: rrrVal,
+      wickets: innings.wickets,
+      rng,
+    });
+    deliverySpec = aiDelivery.spec;
+    chosenLine = aiDelivery.line;
+    chosenLength = aiDelivery.length;
+    chosenPosition = aiDelivery.position;
+    bowlTactics.liveBowlingTactics = {
+      line: chosenLine,
+      length: chosenLength,
+      variationId: aiDelivery.variation.id,
+      position: chosenPosition,
+    };
+  } else {
+    const validLive = validateLiveBowlingTactics(bowler, bowlTactics.liveBowlingTactics);
+    chosenLine = validLive.line;
+    chosenLength = validLive.length;
+    chosenPosition = validLive.position;
+    const varSpec = VARIATION_BY_ID.get(validLive.variationId);
+    deliverySpec = varSpec
+      ? variationToDeliverySpec(varSpec)
+      : selectAIDeliveryTactics({
+          bowler,
+          striker,
+          phase,
+          strategy: bowlTactics.deliveryStrategy,
+          recentDeliveries: nextState.recentDeliveries,
+          inningsNumber: innings.inningsNumber,
+          over,
+          conditions: nextState.conditions,
+          fieldPositions: fieldValidation.positions,
+          requiredRunRate: rrrVal,
+          wickets: innings.wickets,
+          rng,
+        }).spec;
+  }
+
   const executedDelivery = executeBowlerDelivery({
     bowler,
+    striker,
     spec: deliverySpec,
+    line: chosenLine,
+    length: chosenLength,
+    position: chosenPosition,
+    bowlingArm,
     fatigue: bowlerFatigue,
     recentDeliveries: nextState.recentDeliveries,
     inningsNumber: innings.inningsNumber,
     over,
+    conditions: nextState.conditions,
+    fieldPositions: fieldValidation.positions,
     rng,
   });
   const shotSpec = selectBatterShot({
@@ -572,8 +644,14 @@ export function simulateNextBall(
   const ratio = batEffective / Math.max(0.45, bowlEffective);
 
   // Transparent probability weights
-  const pWide = Math.min(0.065, 0.026 * bowlMods.extraMod * (1.15 - bowler.attributes.control / 150));
-  const pNoBall = Math.min(0.025, 0.008 * bowlMods.extraMod * (1.15 - bowler.attributes.accuracy / 150));
+  const pWide = Math.min(
+    0.07,
+    0.026 * bowlMods.extraMod * executedDelivery.extraRiskMod * (1.15 - bowler.attributes.control / 150)
+  );
+  const pNoBall = Math.min(
+    0.028,
+    0.008 * bowlMods.extraMod * executedDelivery.extraRiskMod * (1.15 - bowler.attributes.accuracy / 150)
+  );
 
   const baseWicket = 0.044 / Math.pow(ratio, 0.72);
   const pWicket = Math.max(
@@ -677,21 +755,24 @@ export function simulateNextBall(
       isWicket = true;
       dismissedPlayerId = striker.id;
       const wkRoll = rng.next();
-      if (wkRoll < 0.56) {
+      const caughtCutoff = Math.max(0.36, 0.56 / Math.sqrt(executedDelivery.bowledLbwBias));
+      const bowledCutoff = caughtCutoff + (0.78 - 0.56) * Math.min(1.25, executedDelivery.bowledLbwBias);
+      const lbwCutoff = Math.min(0.92, bowledCutoff + (0.91 - 0.78) * Math.min(1.25, executedDelivery.bowledLbwBias));
+      if (wkRoll < caughtCutoff) {
         dismissalType = 'Caught';
         const catchers = bowlingSetup.xiPlayers.filter((p) => p.id !== bowler.id);
         const catcher = rng.pick(catchers);
         fielderId = catcher.id;
         shotDistance = 0.65;
-        commentary = `WICKET! ${striker.name} skies it and ${catcher.name} takes a sharp catch off ${bowler.name}!`;
-      } else if (wkRoll < 0.78) {
+        commentary = `WICKET! ${striker.name} skies a ${deliverySpec.name.toLowerCase()} and ${catcher.name} takes a sharp catch off ${bowler.name}!`;
+      } else if (wkRoll < bowledCutoff) {
         dismissalType = 'Bowled';
         shotDistance = 0.08;
-        commentary = `BOWLED HIM! ${bowler.name} crashes through ${striker.name}'s defense!`;
-      } else if (wkRoll < 0.91) {
+        commentary = `BOWLED HIM! ${bowler.name} crashes through ${striker.name}'s defense with a ${deliverySpec.name.toLowerCase()}!`;
+      } else if (wkRoll < lbwCutoff) {
         dismissalType = 'LBW';
         shotDistance = 0.08;
-        commentary = `OUT LBW! ${bowler.name} traps ${striker.name} plumb in front of the stumps!`;
+        commentary = `OUT LBW! ${bowler.name} traps ${striker.name} plumb in front with a ${deliverySpec.name.toLowerCase()}!`;
       } else if (wkRoll < 0.96 && isSpin) {
         dismissalType = 'Stumped';
         fielderId = bowlingSetup.wicketkeeperId;
@@ -744,7 +825,7 @@ export function simulateNextBall(
     } else {
       shotDistance = 0.18;
       bowlerRow.dots += 1;
-      commentary = `Dot ball. Tight line from ${bowler.name}, ${striker.name} defends.`;
+      commentary = `Dot ball. ${deliverySpec.name} (${BOWLING_LINE_LABELS[chosenLine]}) from ${bowler.name}, ${striker.name} defends.`;
     }
   }
 
@@ -886,32 +967,50 @@ export function simulateNextBall(
       const nextEnd: 1 | 2 = (innings.activeBowlingEnd ?? 1) === 1 ? 2 : 1;
       innings.activeBowlingEnd = nextEnd;
       const nextOverIdx = Math.floor(innings.legalBalls / 6);
-      const assignedEndBowlerId = nextEnd === 1 ? innings.end1BowlerId : innings.end2BowlerId;
-      const endCheck = validateBowlerEligibility(nextState, innings, assignedEndBowlerId, nextOverIdx, {
-        fieldingXI: bowlingSetup.xiPlayers,
-        rules,
-      });
+      const plannedNext = bowlTactics.preMatchBowlingPlan?.assignments?.find(
+        (a) => a.overNumber === nextOverIdx + 1
+      );
+      const plannedCheck = plannedNext?.bowlerId
+        ? validateBowlerEligibility(nextState, innings, plannedNext.bowlerId, nextOverIdx, {
+            fieldingXI: bowlingSetup.xiPlayers,
+            rules,
+          })
+        : { eligible: false };
 
-      if (endCheck.eligible && assignedEndBowlerId) {
-        innings.currentBowlerId = assignedEndBowlerId;
-        innings.bowlerReplacementRequired = false;
-      } else if (bowlingSetup.isAI) {
-        const nextStriker = innings.strikerId ? ctx.playersById.get(innings.strikerId) : null;
-        const aiReplacement = selectNextBowler(
-          innings,
-          bowlingSetup,
-          bowlTactics,
-          rules,
-          nextStriker,
-          nextState.conditions
-        );
-        innings.currentBowlerId = aiReplacement;
-        if (nextEnd === 1) innings.end1BowlerId = aiReplacement;
-        else innings.end2BowlerId = aiReplacement;
+      if (plannedNext?.bowlerId && plannedCheck.eligible && (!bowlingSetup.isAI || plannedNext.source === 'manual')) {
+        innings.currentBowlerId = plannedNext.bowlerId;
+        if (nextEnd === 1) innings.end1BowlerId = plannedNext.bowlerId;
+        else innings.end2BowlerId = plannedNext.bowlerId;
         innings.bowlerReplacementRequired = false;
       } else {
-        innings.currentBowlerId = null;
-        innings.bowlerReplacementRequired = true;
+        const assignedEndBowlerId = nextEnd === 1 ? innings.end1BowlerId : innings.end2BowlerId;
+        const endCheck = validateBowlerEligibility(nextState, innings, assignedEndBowlerId, nextOverIdx, {
+          fieldingXI: bowlingSetup.xiPlayers,
+          rules,
+        });
+
+        if (bowlingSetup.isAI) {
+          const nextStriker = innings.strikerId ? ctx.playersById.get(innings.strikerId) : null;
+          const aiReplacement = selectNextBowler(
+            innings,
+            bowlingSetup,
+            bowlTactics,
+            rules,
+            nextStriker,
+            nextState.conditions,
+            nextState.recentDeliveries
+          );
+          innings.currentBowlerId = aiReplacement;
+          if (nextEnd === 1) innings.end1BowlerId = aiReplacement;
+          else innings.end2BowlerId = aiReplacement;
+          innings.bowlerReplacementRequired = false;
+        } else if (endCheck.eligible && assignedEndBowlerId) {
+          innings.currentBowlerId = assignedEndBowlerId;
+          innings.bowlerReplacementRequired = false;
+        } else {
+          innings.currentBowlerId = null;
+          innings.bowlerReplacementRequired = true;
+        }
       }
 
       const completedOverNum = nextOverIdx;
@@ -959,6 +1058,13 @@ export function simulateNextBall(
     oversAfter: innings.oversText,
     shotAngleDeg,
     shotDistance,
+    bowlingArm,
+    bowlingPosition: chosenPosition,
+    bowlingLine: chosenLine,
+    deliveryLength: chosenLength,
+    deliveryVariation: deliverySpec.id,
+    deliveryVariationName: deliverySpec.name,
+    executionQuality: Number(executedDelivery.executionQuality.toFixed(3)),
   };
 
   nextState.recentDeliveries = [...nextState.recentDeliveries.slice(-119), delivery];

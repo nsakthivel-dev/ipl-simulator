@@ -15,23 +15,28 @@ import { getPlayerIntelligence } from '@shared/playerIntelligence';
 import { computeOverProgression } from '@shared/overProgression';
 import type {
   BatterApproach,
+  BowlingLine,
   BowlingPlan,
+  BowlingPosition,
+  BowlingStyle,
+  DeliveryLength,
   DeliveryRecord,
-  DeliveryStrategy,
   FieldPreset,
   FielderPosition,
   LiveMatchState,
   TeamBattingApproach,
 } from '@shared/types';
+import {
+  BOWLING_LINE_LABELS,
+  BOWLING_POSITION_LABELS,
+  DELIVERY_LENGTH_LABELS,
+  getBowlingArm,
+  getSupportedLengthsForBowler,
+  getSupportedVariationsForBowler,
+  mapVariationToLegacyStrategy,
+  validateLiveBowlingTactics,
+} from '@shared/bowlingCapabilities';
 import { getStableDeliveryKey, reconcileDeliveries } from '@shared/deliveryFeed';
-
-function allowedDeliveries(style: string): DeliveryStrategy[] {
-  if (style.includes('Fast') || style.includes('Medium')) {
-    return ['Good length', 'Yorker', 'Slower ball', 'Bouncer', 'Swing'];
-  }
-  if (style === 'None') return ['Good length'];
-  return ['Good length', 'Spin variation', 'Slower ball'];
-}
 
 export function MatchCentrePage() {
   const { leagueId, fixtureId } = useParams();
@@ -958,24 +963,135 @@ export function MatchCentrePage() {
                         </div>
                       );
                     })()}
-                    {currentBowler && (
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-slate-300">Delivery Strategy</span>
-                        <select
-                          value={bowlTactics.deliveryStrategy}
-                          onChange={(e) =>
-                            updateTactic({ deliveryStrategy: e.target.value as DeliveryStrategy })
-                          }
-                          className="px-2 py-1 rounded bg-slate-900 border border-slate-700 text-white"
-                        >
-                          {allowedDeliveries(currentBowler.bowlingStyle).map((d) => (
-                            <option key={d} value={d}>
-                              {d}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
+                    {currentBowler && (() => {
+                      const bMeta = playerLiveMeta[currentBowler.playerId];
+                      const bowlerSummary = {
+                        id: currentBowler.playerId,
+                        bowlingStyle: (bMeta?.bowlingStyle || currentBowler.bowlingStyle) as BowlingStyle,
+                        overallRating: bMeta?.ovr ?? 75,
+                        attributes: (bMeta?.attributes || {
+                          control: 70,
+                          accuracy: 70,
+                          variations: 70,
+                          yorkerSkill: 70,
+                          slowerBallSkill: 70,
+                          swing: 70,
+                          seam: 70,
+                          spin: 70,
+                        }) as any,
+                      };
+                      const bowlingArm = getBowlingArm(bowlerSummary.bowlingStyle);
+                      const supportedVariations = getSupportedVariationsForBowler(bowlerSummary);
+                      const supportedLengths = getSupportedLengthsForBowler(bowlerSummary.bowlingStyle);
+                      const activeLiveTactics = validateLiveBowlingTactics(
+                        bowlerSummary,
+                        bowlTactics.liveBowlingTactics
+                      );
+
+                      const updateLiveBowling = (patch: Partial<typeof activeLiveTactics>) => {
+                        const next = validateLiveBowlingTactics(bowlerSummary, {
+                          ...activeLiveTactics,
+                          ...patch,
+                        });
+                        updateTactic({
+                          liveBowlingTactics: next,
+                          deliveryStrategy: mapVariationToLegacyStrategy(next.variationId),
+                        });
+                      };
+
+                      return (
+                        <div className="space-y-2.5 pt-1.5 border-t border-slate-800/80">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-slate-400 font-semibold">Bowling Arm</span>
+                            <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-200 font-bold">
+                              {bowlingArm || 'N/A'}
+                            </span>
+                          </div>
+
+                          <div className="space-y-1">
+                            <div className="text-[11px] text-slate-400 font-semibold">Bowling Position</div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {(['over_the_wicket', 'around_the_wicket'] as BowlingPosition[]).map((pos) => (
+                                <button
+                                  key={pos}
+                                  type="button"
+                                  onClick={() => updateLiveBowling({ position: pos })}
+                                  className={`px-2 py-1 rounded text-[11px] font-semibold border transition ${
+                                    activeLiveTactics.position === pos
+                                      ? 'bg-amber-500/20 border-amber-500 text-amber-300'
+                                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
+                                  }`}
+                                >
+                                  {BOWLING_POSITION_LABELS[pos]}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <div className="text-[11px] text-slate-400 font-semibold">Bowling Line</div>
+                            <div className="grid grid-cols-3 gap-1.5">
+                              {(['leg_side', 'stumps', 'off_side'] as BowlingLine[]).map((line) => (
+                                <button
+                                  key={line}
+                                  type="button"
+                                  onClick={() => updateLiveBowling({ line })}
+                                  className={`px-2 py-1 rounded text-[11px] font-semibold border transition ${
+                                    activeLiveTactics.line === line
+                                      ? 'bg-sky-500/20 border-sky-500 text-sky-300'
+                                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
+                                  }`}
+                                >
+                                  {BOWLING_LINE_LABELS[line]}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-slate-400 font-semibold">Delivery Length</span>
+                            <select
+                              value={activeLiveTactics.length}
+                              onChange={(e) =>
+                                updateLiveBowling({ length: e.target.value as DeliveryLength })
+                              }
+                              aria-label="Delivery Length"
+                              className="px-2 py-1 rounded bg-slate-900 border border-slate-700 text-xs text-white"
+                            >
+                              {supportedLengths.map((len) => (
+                                <option key={len} value={len}>
+                                  {DELIVERY_LENGTH_LABELS[len]}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-slate-400 font-semibold">Delivery Variation</span>
+                            <select
+                              value={activeLiveTactics.variationId}
+                              onChange={(e) => {
+                                const nextVar = supportedVariations.find((v) => v.id === e.target.value);
+                                updateLiveBowling({
+                                  variationId: e.target.value,
+                                  ...(nextVar
+                                    ? { line: nextVar.defaultLine, length: nextVar.defaultLength }
+                                    : {}),
+                                });
+                              }}
+                              aria-label="Delivery Variation"
+                              className="px-2 py-1 rounded bg-slate-900 border border-slate-700 text-xs text-white"
+                            >
+                              {supportedVariations.map((v) => (
+                                <option key={v.id} value={v.id}>
+                                  {v.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </>
                 )}
               </div>

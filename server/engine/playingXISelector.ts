@@ -9,7 +9,25 @@ export function scorePlayerQuality(
   personality: AIPersonality,
   conditions: MatchConditions
 ): number {
-  let score = p.overallRating + (p.form - 70) * 0.25 + (p.fitness - 80) * 0.2;
+  // Blend OVR with current form, form trend, recent performances, and fitness
+  // without ever mutating the player's underlying overallRating.
+  const form = p.form ?? 70;
+  const fitness = p.fitness ?? 85;
+  let score = p.overallRating * 0.9 + form * 0.1 + (form - 70) * 0.48 + (fitness - 80) * 0.2;
+
+  if (p.formTrend === 'rising') score += 2.5;
+  else if (p.formTrend === 'declining') score -= 2.5;
+
+  if (Array.isArray(p.recentPerformances) && p.recentPerformances.length > 0) {
+    const recentSlice = p.recentPerformances.slice(-3);
+    const avgImpact =
+      recentSlice.reduce((sum, entry) => {
+        const runs = entry.runs ?? 0;
+        const wkts = entry.wickets ?? 0;
+        return sum + Math.min(4, runs / 20) + wkts * 1.4;
+      }, 0) / recentSlice.length;
+    score += Math.min(4.5, avgImpact);
+  }
 
   if (personality === 'aggressive') {
     score += (p.attributes.power - 70) * 0.2 + (p.attributes.boundaryAbility - 70) * 0.2;
@@ -23,9 +41,27 @@ export function scorePlayerQuality(
     score += 7;
   }
 
-  if (conditions.pitchType === 'spin-friendly' && prof.isSpinBowler) score += 6;
+  if (conditions.pitchType === 'spin-friendly' && prof.isSpinBowler) score += 7;
   if ((conditions.pitchType === 'pace-friendly' || conditions.pitchType === 'green') && prof.isPaceBowler) {
-    score += 6;
+    score += 7;
+  }
+
+  // Trait & weakness suitability against pitch/weather/dew conditions
+  const pri = (prof.intel?.primaryTrait ?? '').toLowerCase();
+  const sec = (prof.intel?.secondaryTrait ?? '').toLowerCase();
+  const weak = (prof.intel?.weakness ?? '').toLowerCase();
+
+  if (conditions.pitchType === 'spin-friendly') {
+    if (pri.includes('spin') || sec.includes('against spin')) score += 4;
+    if (weak.includes('spin') || weak.includes('googly')) score -= 5;
+  }
+  if (conditions.pitchType === 'pace-friendly' || conditions.pitchType === 'green' || conditions.weather === 'Cloudy') {
+    if (pri.includes('swing') || pri.includes('seam') || sec.includes('against fast')) score += 4;
+    if (weak.includes('swing') || weak.includes('seam') || weak.includes('short ball')) score -= 5;
+  }
+  if (conditions.dewFactor > 0.45) {
+    if (weak.includes('dew') || weak.includes('wet')) score -= 4;
+    if (prof.isSpinBowler && !pri.includes('mystery')) score -= 2;
   }
 
   return score;

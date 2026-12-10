@@ -38,6 +38,10 @@ import { buildDefaultTactics } from '../engine/tactics.js';
 import { getMatchPhase, validateFieldPlacement } from '../engine/fielding.js';
 import { validateBowlerEligibility } from '../engine/bowlingEligibility.js';
 import {
+  mapVariationToLegacyStrategy,
+  validateLiveBowlingTactics,
+} from '../../shared/bowlingCapabilities.js';
+import {
   createInitialMatchState,
   createInningsState,
   simulateFullMatch,
@@ -529,6 +533,19 @@ export async function updateLiveTactics(params: {
     state.awayTactics = { ...state.awayTactics, ...params.tactics };
   } else {
     throw new Error('Franchise is not part of this match');
+  }
+
+  // Validate liveBowlingTactics against the active bowler if provided
+  const activeBowlerId = params.newBowlerId || inn.currentBowlerId;
+  if (params.tactics.liveBowlingTactics && activeBowlerId) {
+    const { players: bowlSquad } = await getSquadPlayersForFranchise(state.leagueId, params.franchiseId);
+    const activeBowler = bowlSquad.find((p) => p.id === activeBowlerId);
+    if (activeBowler) {
+      const validated = validateLiveBowlingTactics(activeBowler, params.tactics.liveBowlingTactics);
+      const targetTactics = params.franchiseId === state.homeFranchiseId ? state.homeTactics : state.awayTactics;
+      targetTactics.liveBowlingTactics = validated;
+      targetTactics.deliveryStrategy = mapVariationToLegacyStrategy(validated.variationId);
+    }
   }
 
   const activeEnd: 1 | 2 = inn.activeBowlingEnd ?? (currentOver % 2 === 0 ? 1 : 2);

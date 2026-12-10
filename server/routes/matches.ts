@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { eq, asc, and, inArray } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
-import { matches, deliveries, leagueParticipants, fixtures, leagues, playingXis, players, squads, squadPlayers } from '../db/schema.js';
+import { matches, deliveries, leagueParticipants, fixtures, leagues, playingXis, players, playerAttributes, squads, squadPlayers } from '../db/schema.js';
 import { requireAuth } from '../middleware/auth.js';
 import {
   confirmTossDecision,
@@ -138,6 +138,8 @@ matchesRouter.get('/:fixtureId', requireAuth, async (req, res) => {
         name: string;
         role: string;
         ovr: number;
+        bowlingStyle: string;
+        attributes?: Record<string, number>;
         portraitUrl: string | null;
         form: number;
         formTrend: 'rising' | 'stable' | 'declining';
@@ -152,11 +154,18 @@ matchesRouter.get('/:fixtureId', requireAuth, async (req, res) => {
           externalPlayerId: players.externalPlayerId,
           name: players.name,
           role: players.role,
+          bowlingStyle: players.bowlingStyle,
           overallRating: players.overallRating,
           portraitUrl: players.portraitUrl,
         })
         .from(players)
         .where(inArray(players.id, idList));
+
+      const attrRows = await db
+        .select()
+        .from(playerAttributes)
+        .where(inArray(playerAttributes.playerId, idList));
+      const attrByPid = new Map(attrRows.map((a) => [a.playerId, a]));
 
       const spRows = await db
         .select({
@@ -175,12 +184,15 @@ matchesRouter.get('/:fixtureId', requireAuth, async (req, res) => {
         playerMeta[pr.id] = { role: pr.role, portraitUrl: pr.portraitUrl, name: pr.name };
         if (pr.portraitUrl) playerPortraits[pr.id] = pr.portraitUrl;
         const sp = spByPid.get(pr.id);
+        const attr = attrByPid.get(pr.id);
         playerLiveMeta[pr.id] = {
           id: pr.id,
           externalPlayerId: pr.externalPlayerId,
           name: pr.name,
           role: pr.role,
           ovr: pr.overallRating,
+          bowlingStyle: pr.bowlingStyle,
+          attributes: attr ? (attr as unknown as Record<string, number>) : undefined,
           portraitUrl: pr.portraitUrl,
           form: sp?.form ?? 70,
           formTrend: (sp?.formTrend as 'rising' | 'stable' | 'declining') ?? 'stable',

@@ -8,7 +8,8 @@ import type {
   PlayerSummary,
   TeamBattingApproach,
 } from '../../shared/types.js';
-import { buildBowlingPlan } from './bowlingPlanEngine.js';
+import { buildBowlingPlan, generateIntelligentBowlingPlan } from './bowlingPlanEngine.js';
+import { getDefaultLiveBowlingTactics } from '../../shared/bowlingCapabilities.js';
 import { FIELD_PRESETS, validateFieldPlacement } from './fielding.js';
 import { classifyPlayerRole } from './playerRoleClassifier.js';
 
@@ -55,6 +56,9 @@ export function buildDefaultTactics(
 ): MatchTacticsPlan {
   const playerMap = new Map(xiPlayers.map((p) => [p.id, p]));
   const bowlingPlan = buildBowlingPlan(xiPlayers, conditions);
+  const preMatchBowlingPlan = generateIntelligentBowlingPlan(xiPlayers, conditions);
+  const openingBowler = playerMap.get(preMatchBowlingPlan.assignments[0]?.bowlerId || bowlingPlan.openingBowlers[0]);
+  const liveBowlingTactics = openingBowler ? getDefaultLiveBowlingTactics(openingBowler) : undefined;
 
   const batterApproaches: Record<string, BatterApproach> = {};
   battingOrder.forEach((pid, idx) => {
@@ -97,6 +101,8 @@ export function buildDefaultTactics(
     powerplayBowlers: bowlingPlan.powerplayBowlers,
     middleBowlers: bowlingPlan.middleBowlers,
     deathBowlers: bowlingPlan.deathBowlers,
+    preMatchBowlingPlan,
+    ...(liveBowlingTactics ? { liveBowlingTactics } : {}),
     fieldPreset: 'Powerplay',
     fieldPositions: validateFieldPlacement(FIELD_PRESETS.Powerplay, 0, { autoCorrect: true }).positions,
     powerplayField: validateFieldPlacement(FIELD_PRESETS.Powerplay, 0, { autoCorrect: true }).positions,
