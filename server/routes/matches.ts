@@ -6,8 +6,11 @@ import { matches, deliveries, leagueParticipants, fixtures, leagues, playingXis,
 import { requireAuth } from '../middleware/auth.js';
 import {
   confirmTossDecision,
+  getActiveMatchForLeague,
   getTossStatus,
+  pauseMatch,
   resolveToss,
+  saveMatchSnapshot,
   startOrGetMatch,
   stepMatch,
   updateLiveTactics,
@@ -54,6 +57,15 @@ async function verifyCanControlMatch(fixtureId: string, userId: string): Promise
 
   return { franchiseId: myPart.franchiseId };
 }
+
+matchesRouter.get('/league/:leagueId/active', requireAuth, async (req, res) => {
+  try {
+    const activeMatch = await getActiveMatchForLeague(String(req.params.leagueId));
+    res.json({ activeMatch });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to check active match' });
+  }
+});
 
 matchesRouter.get('/:fixtureId/toss', requireAuth, async (req, res) => {
   try {
@@ -287,28 +299,33 @@ matchesRouter.post('/:fixtureId/tactics', requireAuth, async (req, res) => {
 });
 
 matchesRouter.post('/:fixtureId/pause', requireAuth, async (req, res) => {
-  const db = await getDb();
-  const mRows = await db.select().from(matches).where(eq(matches.fixtureId, String(req.params.fixtureId)));
-  const m = mRows[0];
-  if (!m) {
-    res.status(404).json({ error: 'Match not found' });
-    return;
+  try {
+    const fixtureId = String(req.params.fixtureId);
+    await verifyCanControlMatch(fixtureId, req.user!.id);
+    const state = await pauseMatch(fixtureId, Boolean(req.body?.paused));
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`match:${fixtureId}`).emit('match:state', { state, newDeliveries: [] });
+    }
+    res.json({ match: state });
+  } catch (err: any) {
+    res.status(err.status || 400).json({ error: err.message });
   }
-  const state = m.stateSnapshot as unknown as LiveMatchState;
-  if (state.status === 'completed') {
-    res.status(400).json({ error: 'Match already completed' });
-    return;
-  }
-  const nextStatus = req.body.paused ? 'paused' : 'in_progress';
-  state.status = nextStatus;
-  await db
-    .update(matches)
-    .set({ status: nextStatus, stateSnapshot: state as unknown as Record<string, unknown> })
-    .where(eq(matches.id, m.id));
-  await db
-    .update(fixtures)
-    .set({ status: req.body.paused ? 'PAUSED' : 'IN_PROGRESS' })
-    .where(eq(fixtures.id, String(req.params.fixtureId)));
+});
 
-  res.json({ match: state });
+matchesRouter.post('/:fixtureId/save', requireAuth, async (req, res) => {
+  try {
+    const fixtureId = String(req.params.fixtureId);
+    await verifyCanControlMatch(fixtureId, req.user!.id);
+    const result = await saveMatchSnapshot(fixtureId, {
+      pause: Boolean(req.body?.pause),
+    });
+    const io = req.app.get('io');
+    if (io && req.body?.pause) {
+      io.to(`match:${fixtureId}`).emit('match:state', { state: result.match, newDeliveries: [] });
+    }
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    res.status(err.status || 400).json({ error: err.message || 'Failed to save match state' });
+  }
 });

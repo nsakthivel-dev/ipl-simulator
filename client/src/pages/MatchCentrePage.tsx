@@ -1,7 +1,20 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
-import { Play, FastForward, Pause, SkipForward, Trophy, X, RotateCw } from 'lucide-react';
+import {
+  Play,
+  FastForward,
+  Pause,
+  SkipForward,
+  Trophy,
+  X,
+  RotateCw,
+  LogOut,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+  WifiOff,
+} from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { PlayerAvatar, TeamLogo } from '../components/AssetImages';
 import { CricketField2D } from '../components/CricketField2D';
@@ -54,8 +67,35 @@ export function MatchCentrePage() {
   const [inspectedPlayerId, setInspectedPlayerId] = useState<string | null>(null);
   const [cardFlipped, setCardFlipped] = useState(false);
   const [confirmFastSim, setConfirmFastSim] = useState(false);
+  const [autosaveStatus, setAutosaveStatus] = useState<'saved' | 'saving' | 'unsaved' | 'error'>('saved');
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState('');
+  const [savingAndExiting, setSavingAndExiting] = useState(false);
+  const [showResumePrompt, setShowResumePrompt] = useState(false);
+  const [isOffline, setIsOffline] = useState(typeof navigator !== 'undefined' ? !navigator.onLine : false);
+  const [mobileTab, setMobileTab] = useState<'field' | 'batting' | 'bowling'>('field');
+  const initialLoadDoneRef = useRef(false);
+  const busyRef = useRef(false);
 
-  const loadMatch = async () => {
+  const persistLocalRecovery = useCallback((m: LiveMatchState) => {
+    try {
+      localStorage.setItem(
+        `ipl_match_recovery_${m.fixtureId}`,
+        JSON.stringify({
+          fixtureId: m.fixtureId,
+          matchId: m.matchId,
+          leagueId: m.leagueId,
+          revision: m.revision ?? 0,
+          savedAt: m.lastSavedAt || new Date().toISOString(),
+          status: m.status,
+        })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const loadMatch = useCallback(async (isReconnect = false) => {
     if (!fixtureId || !leagueId) return;
     const tossStatus = await apiFetch<any>(`/api/matches/${fixtureId}/toss`);
     if (!tossStatus.matchStatus && !tossStatus.preparationCompleted) {
@@ -78,30 +118,92 @@ export function MatchCentrePage() {
     setDeliveries(reconcileDeliveries([], data.deliveries || [], 'replace', data.match?.matchId));
     setRecommendation(data.recommendation);
     if (data.playerLiveMeta) setPlayerLiveMeta(data.playerLiveMeta);
-  };
+    if (data.match) {
+      setLastSavedAt(data.match.lastSavedAt || new Date().toISOString());
+      setAutosaveStatus('saved');
+      setSaveError('');
+      persistLocalRecovery(data.match);
+      if (!isReconnect && !initialLoadDoneRef.current && data.match.status === 'paused') {
+        setShowResumePrompt(true);
+      }
+      initialLoadDoneRef.current = true;
+    }
+  }, [fixtureId, leagueId, navigate, persistLocalRecovery]);
 
   useEffect(() => {
-    loadMatch();
+    initialLoadDoneRef.current = false;
+    loadMatch(false);
     if (!fixtureId) return;
     const socket = io();
-    socket.emit('match:join', { fixtureId });
+    let hasConnectedOnce = false;
+    socket.on('connect', () => {
+      setIsOffline(false);
+      socket.emit('match:join', { fixtureId });
+      if (hasConnectedOnce && !busyRef.current) {
+        loadMatch(true).catch(() => {});
+      }
+      hasConnectedOnce = true;
+    });
+    socket.on('disconnect', () => {
+      setIsOffline(true);
+    });
     const onMatchState = ({ state, newDeliveries }: { state: LiveMatchState; newDeliveries: DeliveryRecord[] }) => {
       if (!state || state.fixtureId !== fixtureId) return;
       setMatch(state);
+      setLastSavedAt(state.lastSavedAt || new Date().toISOString());
+      setAutosaveStatus('saved');
+      persistLocalRecovery(state);
       if (newDeliveries?.length) {
         setDeliveries((prev) => reconcileDeliveries(prev, newDeliveries, 'merge', state.matchId));
       }
     };
     socket.on('match:state', onMatchState);
+
+    const onOnline = () => {
+      setIsOffline(false);
+      if (!busyRef.current) loadMatch(true).catch(() => {});
+    };
+    const onOffline = () => setIsOffline(true);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && !busyRef.current) {
+        loadMatch(true).catch(() => {});
+      }
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onVisibility);
+
     return () => {
       socket.off('match:state', onMatchState);
       socket.disconnect();
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [fixtureId]);
+  }, [fixtureId, loadMatch, persistLocalRecovery]);
+
+  useEffect(() => {
+    const hasUnsaved =
+      autosaveStatus === 'unsaved' ||
+      autosaveStatus === 'saving' ||
+      autosaveStatus === 'error' ||
+      editingField ||
+      busy;
+    if (!hasUnsaved) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [autosaveStatus, editingField, busy]);
 
   const handleStep = async (mode: 'ball' | 'over' | 'innings' | 'full') => {
     if (!fixtureId || busy) return;
     setBusy(true);
+    busyRef.current = true;
+    setAutosaveStatus('saving');
+    setSaveError('');
     const operationId = `op_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     try {
       const res = await apiFetch<{ match: LiveMatchState; newDeliveries: DeliveryRecord[] }>(
@@ -109,6 +211,9 @@ export function MatchCentrePage() {
         { method: 'POST', body: JSON.stringify({ mode, operationId }) }
       );
       setMatch(res.match);
+      setLastSavedAt(res.match.lastSavedAt || new Date().toISOString());
+      setAutosaveStatus(editingField ? 'unsaved' : 'saved');
+      persistLocalRecovery(res.match);
       if (res.newDeliveries?.length) {
         setDeliveries((prev) => reconcileDeliveries(prev, res.newDeliveries, 'merge', res.match.matchId));
         const last = res.newDeliveries.at(-1);
@@ -120,18 +225,35 @@ export function MatchCentrePage() {
         }
       }
       if (res.match.status === 'completed') soundEngine.playVictory();
+    } catch (err: any) {
+      setAutosaveStatus('error');
+      setSaveError(err?.message || 'Failed to persist delivery. Please check connection and retry.');
     } finally {
       setBusy(false);
+      busyRef.current = false;
     }
   };
 
-  const handlePauseToggle = async () => {
+  const handlePauseToggle = async (forcedPaused?: boolean) => {
     if (!fixtureId || !match) return;
-    const res = await apiFetch<{ match: LiveMatchState }>(`/api/matches/${fixtureId}/pause`, {
-      method: 'POST',
-      body: JSON.stringify({ paused: match.status !== 'paused' }),
-    });
-    setMatch(res.match);
+    const targetPaused = typeof forcedPaused === 'boolean' ? forcedPaused : match.status !== 'paused';
+    setAutosaveStatus('saving');
+    setSaveError('');
+    try {
+      const res = await apiFetch<{ match: LiveMatchState }>(`/api/matches/${fixtureId}/pause`, {
+        method: 'POST',
+        body: JSON.stringify({ paused: targetPaused }),
+      });
+      setMatch(res.match);
+      setLastSavedAt(res.match.lastSavedAt || new Date().toISOString());
+      setAutosaveStatus(editingField ? 'unsaved' : 'saved');
+      persistLocalRecovery(res.match);
+      return true;
+    } catch (err: any) {
+      setAutosaveStatus('error');
+      setSaveError(err?.message || 'Failed to update match status');
+      return false;
+    }
   };
 
   const updateTactic = async (
@@ -139,25 +261,107 @@ export function MatchCentrePage() {
     newBowlerId?: string,
     endAssignment?: { end: 1 | 2; bowlerId: string }
   ) => {
-    if (!fixtureId) return;
+    if (!fixtureId) return false;
     setTacticError('');
+    setAutosaveStatus('saving');
+    setSaveError('');
     try {
       const res = await apiFetch<{ match: LiveMatchState }>(`/api/matches/${fixtureId}/tactics`, {
         method: 'POST',
         body: JSON.stringify({ tactics: patch, newBowlerId, endAssignment }),
       });
       setMatch(res.match);
+      setLastSavedAt(res.match.lastSavedAt || new Date().toISOString());
+      setAutosaveStatus('saved');
+      persistLocalRecovery(res.match);
       return true;
     } catch (err: any) {
       setTacticError(err.message || 'Failed to update tactics');
+      setAutosaveStatus('error');
+      setSaveError(err.message || 'Failed to save tactics');
       return false;
+    }
+  };
+
+  const handleRetrySave = async () => {
+    if (!fixtureId) return;
+    setSaveError('');
+    setAutosaveStatus('saving');
+    try {
+      if (editingField && draftField) {
+        const ok = await updateTactic({ fieldPositions: draftField });
+        if (ok) {
+          setEditingField(false);
+          setDraftField(null);
+        }
+        return;
+      }
+      const res = await apiFetch<{ ok: boolean; match: LiveMatchState; savedAt: string }>(
+        `/api/matches/${fixtureId}/save`,
+        { method: 'POST', body: JSON.stringify({ pause: false }) }
+      );
+      setMatch(res.match);
+      setLastSavedAt(res.savedAt || new Date().toISOString());
+      setAutosaveStatus('saved');
+      persistLocalRecovery(res.match);
+    } catch (err: any) {
+      setAutosaveStatus('error');
+      setSaveError(err?.message || 'Save failed. Your in-memory match state is preserved.');
+    }
+  };
+
+  const handleSaveAndExit = async () => {
+    if (!fixtureId || !leagueId || savingAndExiting || busy) return;
+    setSavingAndExiting(true);
+    setSaveError('');
+    setAutosaveStatus('saving');
+    try {
+      if (editingField && draftField) {
+        const fieldOk = await updateTactic({ fieldPositions: draftField });
+        if (!fieldOk) {
+          setSavingAndExiting(false);
+          return;
+        }
+        setEditingField(false);
+        setDraftField(null);
+      }
+
+      const res = await apiFetch<{ ok: boolean; match: LiveMatchState; savedAt: string }>(
+        `/api/matches/${fixtureId}/save`,
+        { method: 'POST', body: JSON.stringify({ pause: true }) }
+      );
+      if (!res?.ok) {
+        throw new Error('Save verification failed');
+      }
+      setMatch(res.match);
+      setLastSavedAt(res.savedAt || new Date().toISOString());
+      setAutosaveStatus('saved');
+      persistLocalRecovery(res.match);
+
+      const savedInn = res.match.currentInnings === 1 ? res.match.innings1 : res.match.innings2!;
+      const savedTeam = FRANCHISE_BY_ID[savedInn.battingFranchiseId];
+      navigate(`/league/${leagueId}/fixtures`, {
+        state: {
+          matchSaved: true,
+          savedFixtureId: fixtureId,
+          savedSummary: `${savedTeam?.code || ''} ${savedInn.runs}/${savedInn.wickets} (${savedInn.oversText} ov)`,
+        },
+      });
+    } catch (err: any) {
+      setAutosaveStatus('error');
+      setSaveError(err?.message || 'Save failed. Match was NOT exited — your progress is safe in memory. Please retry.');
+    } finally {
+      setSavingAndExiting(false);
     }
   };
 
   if (!match) {
     return (
-      <Layout leagueId={leagueId} franchiseId={myFranchiseId}>
-        <div className="p-6 text-slate-400 text-sm">Loading Match Centre...</div>
+      <Layout leagueId={leagueId} franchiseId={myFranchiseId} hideSidebar>
+        <div className="flex-1 flex items-center justify-center p-6 text-slate-400 text-sm">
+          <Loader2 className="w-4 h-4 animate-spin mr-2 text-amber-400" />
+          Loading Match Centre...
+        </div>
       </Layout>
     );
   }
@@ -208,74 +412,123 @@ export function MatchCentrePage() {
     return getPlayerIntelligence(meta?.externalPlayerId || pid) || getPlayerIntelligence(pid);
   };
 
+  const formattedSaveTime = lastSavedAt
+    ? new Date(lastSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    : null;
+
   return (
-    <Layout leagueId={leagueId} franchiseId={myFranchiseId}>
-      <div className="space-y-3">
-        {/* TOP BROADCAST SCOREBOARD HEADER */}
-        <div
-          className="relative overflow-hidden rounded-2xl border bg-[#0E131F] p-3 sm:px-4 sm:py-3 shadow-lg motion-safe:transition-colors"
+    <Layout leagueId={leagueId} franchiseId={myFranchiseId} hideSidebar>
+      <div className="flex-1 min-h-0 flex flex-col w-full bg-[#0B0F17] p-2 sm:p-2.5 gap-2">
+        {/* COMPACT FULL-WIDTH BROADCAST HEADER */}
+        <header
+          className="shrink-0 relative overflow-hidden rounded-xl border bg-[#0E131F] px-3 py-2 shadow-md motion-safe:transition-colors"
           style={{
             borderColor: batTheme.borderStrong,
             backgroundImage: `linear-gradient(110deg, ${batTheme.surfaceTint} 0%, rgba(14, 19, 31, 0.96) 58%, ${bowlTheme.surfaceTint} 100%)`,
           }}
         >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
               <div
-                className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl p-1 flex items-center justify-center border shrink-0"
+                className="w-9 h-9 rounded-lg p-1 flex items-center justify-center border shrink-0"
                 style={{ backgroundColor: batTeam?.secondaryColor, borderColor: batTheme.borderStrong }}
               >
                 <TeamLogo franchiseId={batTeam?.id} src={batTeam?.assets.logo} alt={batTeam?.code || ''} className="w-full h-full object-contain" />
               </div>
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-semibold leading-none">
                   <span
-                    className="px-2 py-0.5 rounded-full border font-bold uppercase tracking-wide text-[10px]"
+                    className="px-1.5 py-0.5 rounded-full border font-bold uppercase tracking-wide text-[9px]"
                     style={{ backgroundColor: batTheme.badgeBg, borderColor: batTheme.borderStrong, color: batTheme.badgeText }}
                   >
                     {match.status === 'completed' ? 'Final' : match.status === 'paused' ? 'Paused' : 'Live'} • Inn {inn.inningsNumber}
                   </span>
-                  <span className="text-slate-200 font-semibold truncate">{batTeam?.name} vs {bowlTeam?.code}</span>
-                  <span className="text-slate-400">• {phaseLabel}</span>
+                  <span className="text-slate-200 font-semibold truncate">{batTeam?.code} vs {bowlTeam?.code}</span>
+                  <span className="hidden sm:inline text-slate-400">• {phaseLabel}</span>
                 </div>
-                <div className="text-xl sm:text-2xl font-black text-white tracking-tight tabular-nums mt-0.5 leading-tight">
+                <div className="text-lg sm:text-xl font-black text-white tracking-tight tabular-nums mt-0.5 leading-tight">
                   <span style={{ color: batTheme.textOnDark }}>{batTeam?.code}</span> {inn.runs}/{inn.wickets}{' '}
-                  <span className="text-sm font-semibold text-slate-300">({inn.oversText} ov)</span>
+                  <span className="text-xs sm:text-sm font-semibold text-slate-300">({inn.oversText} ov)</span>
                 </div>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <div className="px-2.5 py-1 rounded-lg bg-slate-900/85 border border-slate-800">
-                <div className="text-[10px] text-slate-400 leading-none">CRR</div>
-                <div className="font-black text-white text-xs sm:text-sm tabular-nums mt-0.5">{crr}</div>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <div className="px-2 py-1 rounded-lg bg-slate-900/85 border border-slate-800">
+                <div className="text-[9px] text-slate-400 leading-none">CRR</div>
+                <div className="font-black text-white text-xs tabular-nums mt-0.5">{crr}</div>
               </div>
               {inn.target ? (
                 <>
-                  <div className="px-2.5 py-1 rounded-lg bg-slate-900/85 border border-slate-800">
-                    <div className="text-[10px] text-slate-400 leading-none">Target</div>
-                    <div className="font-black text-amber-400 text-xs sm:text-sm tabular-nums mt-0.5">{inn.target}</div>
+                  <div className="px-2 py-1 rounded-lg bg-slate-900/85 border border-slate-800">
+                    <div className="text-[9px] text-slate-400 leading-none">Target</div>
+                    <div className="font-black text-amber-400 text-xs tabular-nums mt-0.5">{inn.target}</div>
                   </div>
-                  <div className="px-2.5 py-1 rounded-lg bg-slate-900/85 border border-slate-800">
-                    <div className="text-[10px] text-slate-400 leading-none">Equation</div>
-                    <div className="font-bold text-sky-400 text-xs tabular-nums mt-0.5">
-                      Need {runsNeeded} off {ballsLeft}b (RRR {rrr ?? '—'}) • {wicketsLeft} wkts
+                  <div className="px-2 py-1 rounded-lg bg-slate-900/85 border border-slate-800">
+                    <div className="text-[9px] text-slate-400 leading-none">Equation</div>
+                    <div className="font-bold text-sky-400 text-[11px] tabular-nums mt-0.5">
+                      Need {runsNeeded} off {ballsLeft}b (RRR {rrr ?? '—'}) • {wicketsLeft}w
                     </div>
                   </div>
                 </>
               ) : (
                 projectedScore !== null && (
-                  <div className="px-2.5 py-1 rounded-lg bg-slate-900/85 border border-slate-800">
-                    <div className="text-[10px] text-slate-400 leading-none">Projected</div>
-                    <div className="font-black text-amber-300 text-xs sm:text-sm tabular-nums mt-0.5">~{projectedScore}</div>
+                  <div className="px-2 py-1 rounded-lg bg-slate-900/85 border border-slate-800">
+                    <div className="text-[9px] text-slate-400 leading-none">Proj</div>
+                    <div className="font-black text-amber-300 text-xs tabular-nums mt-0.5">~{projectedScore}</div>
                   </div>
                 )
               )}
+
+              {/* Subtle Autosave Indicator */}
+              <div
+                className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[10px] font-medium ${
+                  autosaveStatus === 'error'
+                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                    : autosaveStatus === 'saving'
+                      ? 'bg-sky-500/10 border-sky-500/30 text-sky-300'
+                      : autosaveStatus === 'unsaved'
+                        ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                        : 'bg-slate-900/80 border-slate-800 text-slate-300'
+                }`}
+                title={lastSavedAt ? `Last saved at ${new Date(lastSavedAt).toLocaleString()}` : 'Autosave active'}
+              >
+                {isOffline ? (
+                  <>
+                    <WifiOff className="w-3 h-3 text-rose-400 shrink-0" />
+                    <span>Offline</span>
+                  </>
+                ) : autosaveStatus === 'saving' ? (
+                  <>
+                    <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                    <span>Saving...</span>
+                  </>
+                ) : autosaveStatus === 'error' ? (
+                  <>
+                    <AlertCircle className="w-3 h-3 shrink-0" />
+                    <span>Save Failed</span>
+                    <button
+                      type="button"
+                      onClick={handleRetrySave}
+                      className="underline font-bold ml-1 hover:text-white"
+                    >
+                      Retry
+                    </button>
+                  </>
+                ) : autosaveStatus === 'unsaved' ? (
+                  <>
+                    <AlertCircle className="w-3 h-3 shrink-0" />
+                    <span>Unsaved Changes</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                    <span>Saved{formattedSaveTime ? ` • ${formattedSaveTime}` : ''}</span>
+                  </>
+                )}
+              </div>
+
               <div className="flex items-center gap-1.5">
-                <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold" style={{ borderColor: bowlTheme.borderSubtle, backgroundColor: bowlTheme.surfaceTint, color: bowlTheme.textOnDark }}>
-                  <TeamLogo franchiseId={bowlTeam?.id} src={bowlTeam?.assets.logo} alt={bowlTeam?.code || ''} className="w-3.5 h-3.5 object-contain" />
-                  <span>Bowl: {bowlTeam?.code}</span>
-                </div>
                 <Link
                   to={`/league/${leagueId}/match/${fixtureId}/scorecard`}
                   className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 font-semibold text-white border border-slate-700 text-[11px]"
@@ -284,38 +537,98 @@ export function MatchCentrePage() {
                 </Link>
                 <Link
                   to={`/league/${leagueId}/match/${fixtureId}/commentary`}
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 font-semibold text-white border border-slate-700 text-[11px]"
+                  className="hidden sm:inline-flex px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 font-semibold text-white border border-slate-700 text-[11px]"
                 >
                   Commentary
                 </Link>
+                <button
+                  type="button"
+                  onClick={handleSaveAndExit}
+                  disabled={savingAndExiting || busy}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-50 border border-amber-500/40 text-amber-300 font-bold text-[11px] transition-colors"
+                >
+                  {savingAndExiting ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <LogOut className="w-3.5 h-3.5" />
+                  )}
+                  <span>{savingAndExiting ? 'Saving...' : 'Save & Exit'}</span>
+                </button>
               </div>
             </div>
           </div>
-        </div>
+        </header>
+
+        {saveError && (
+          <div className="shrink-0 bg-rose-500/15 border border-rose-500/40 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-200">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{saveError}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleRetrySave}
+                className="px-2.5 py-1 rounded bg-rose-500 hover:bg-rose-400 text-white font-bold text-[11px]"
+              >
+                Retry Save
+              </button>
+              <button
+                type="button"
+                onClick={() => setSaveError('')}
+                className="px-2 py-1 rounded bg-slate-800 text-slate-300 text-[11px]"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
 
         {match.status === 'completed' && (
-          <div className="bg-emerald-500/15 border border-emerald-500/40 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="shrink-0 bg-emerald-500/15 border border-emerald-500/40 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              <Trophy className="w-5 h-5 text-amber-400 shrink-0" />
-              <div>
-                <div className="text-[11px] font-semibold uppercase text-emerald-300">Match Completed</div>
-                <div className="text-sm font-extrabold text-white">{match.marginText}</div>
+              <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-semibold uppercase text-emerald-300">Match Completed</span>
+                <span className="text-xs sm:text-sm font-extrabold text-white">{match.marginText}</span>
               </div>
             </div>
             <Link
               to={`/league/${leagueId}/match/${fixtureId}/result`}
-              className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
+              className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
             >
               View Match Result &amp; Poster
             </Link>
           </div>
         )}
 
-        {/* 3-COLUMN MATCH CENTRE */}
-        <div className="grid lg:grid-cols-12 gap-3 items-start">
-          {/* LEFT: Batting & Player Information (Batting Team Theme) */}
+        {/* MOBILE SECTION SWITCHER (keeps mobile compact without horizontal overflow) */}
+        <div className="md:hidden shrink-0 grid grid-cols-3 gap-1.5 bg-[#111622] p-1 rounded-xl border border-slate-800">
+          {([
+            { id: 'field', label: 'Field & Play' },
+            { id: 'batting', label: `Batting (${batTeam?.code})` },
+            { id: 'bowling', label: `Bowling (${bowlTeam?.code})` },
+          ] as const).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setMobileTab(tab.id)}
+              className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition-colors ${
+                mobileTab === tab.id
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:bg-slate-800/70'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {/* 3-COLUMN FULL-VIEWPORT MATCH ARENA */}
+        <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-2.5">
+          {/* LEFT: Crease & Batting */}
           <div
-            className="lg:col-span-4 bg-[#111622] border rounded-2xl p-3 flex flex-col gap-2 min-w-0"
+            className={`${mobileTab === 'batting' ? 'flex' : 'hidden'} md:flex lg:col-span-3 bg-[#111622] border rounded-xl p-2.5 flex-col gap-2 min-w-0 min-h-0 h-full`}
             style={{ borderColor: batTheme.borderSubtle }}
           >
             <div className="flex items-center justify-between shrink-0 pb-1.5 border-b" style={{ borderColor: batTheme.borderSubtle }}>
@@ -397,7 +710,7 @@ export function MatchCentrePage() {
               })}
             </div>
 
-            <div className="pt-1.5 border-t border-slate-800 max-h-[360px] overflow-y-auto pr-1">
+            <div className="pt-1.5 border-t border-slate-800 flex-1 min-h-0 overflow-y-auto pr-1">
               <table className="w-full text-xs">
                 <thead className="sticky top-0 z-10 bg-[#111622] text-slate-500 text-left text-[11px]">
                   <tr>
@@ -452,9 +765,9 @@ export function MatchCentrePage() {
             </div>
           </div>
 
-          {/* CENTRE: 2D Ground + Controls */}
-          <div className="lg:col-span-4 bg-[#111622] border border-slate-800 rounded-2xl p-3 flex flex-col items-center space-y-2.5 min-w-0">
-            <div className="w-full flex items-center justify-between text-xs">
+          {/* CENTRE: 2D Ground + Ball-by-Ball + Controls */}
+          <div className={`${mobileTab === 'field' ? 'flex' : 'hidden'} md:flex md:col-span-2 lg:col-span-5 bg-[#111622] border border-slate-800 rounded-xl p-2.5 flex-col gap-2 min-w-0 min-h-0 h-full`}>
+            <div className="w-full shrink-0 flex items-center justify-between text-xs">
               <span className="text-slate-400">Phase: <strong className="text-white uppercase">{phase}</strong></span>
               {lastBall && (
                 <span
@@ -480,23 +793,28 @@ export function MatchCentrePage() {
               )}
             </div>
 
-            <CricketField2D
-              positions={editingField && draftField ? draftField : bowlTactics.fieldPositions}
-              editable={editingField && !busy}
-              onChange={(next) => setDraftField(next)}
-              currentOver={currentOver}
-              lastShot={
-                lastBall
-                  ? {
-                      angleDeg: lastBall.shotAngleDeg,
-                      distance: lastBall.shotDistance,
-                      isFour: lastBall.isFour,
-                      isSix: lastBall.isSix,
-                      isWicket: lastBall.isWicket,
-                    }
-                  : null
-              }
-            />
+            <div className="flex-1 min-h-0 flex flex-col items-center justify-center">
+              <CricketField2D
+                positions={editingField && draftField ? draftField : bowlTactics.fieldPositions}
+                editable={editingField && !busy}
+                onChange={(next) => {
+                  setDraftField(next);
+                  setAutosaveStatus('unsaved');
+                }}
+                currentOver={currentOver}
+                lastShot={
+                  lastBall
+                    ? {
+                        angleDeg: lastBall.shotAngleDeg,
+                        distance: lastBall.shotDistance,
+                        isFour: lastBall.isFour,
+                        isSix: lastBall.isSix,
+                        isWicket: lastBall.isWicket,
+                      }
+                    : null
+                }
+              />
+            </div>
 
             {userIsBowling && match.status !== 'completed' && (
               <div className="w-full space-y-2 pt-1">
@@ -541,6 +859,7 @@ export function MatchCentrePage() {
                         setEditingField(false);
                         setDraftField(null);
                         setTacticError('');
+                        setAutosaveStatus('saved');
                       }}
                       className="py-1.5 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300"
                     >
@@ -628,12 +947,12 @@ export function MatchCentrePage() {
                   >
                     <FastForward className="w-3.5 h-3.5" /> Fast Sim
                   </button>
-                  <button
-                    onClick={handlePauseToggle}
-                    className="col-span-2 sm:col-span-2 py-2 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold text-xs flex items-center justify-center gap-1"
-                  >
-                    <Pause className="w-3.5 h-3.5" /> {match.status === 'paused' ? 'Resume Match' : 'Pause'}
-                  </button>
+                    <button
+                      onClick={() => handlePauseToggle()}
+                      className="col-span-2 sm:col-span-2 py-2 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold text-xs flex items-center justify-center gap-1"
+                    >
+                      <Pause className="w-3.5 h-3.5" /> {match.status === 'paused' ? 'Resume Match' : 'Pause'}
+                    </button>
                 </div>
 
                 {confirmFastSim && (
@@ -662,14 +981,35 @@ export function MatchCentrePage() {
                 )}
               </div>
             )}
+
+            {/* Compact Ball-by-Ball Commentary Feed (integrated inside centre column) */}
+            <div className="w-full shrink-0 rounded-lg bg-slate-950/70 border border-slate-800/80 p-2 space-y-1">
+              <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                <span>Ball-by-Ball</span>
+                <span>{deliveries.length} balls</span>
+              </div>
+              <div className="space-y-1 max-h-24 xl:max-h-28 overflow-y-auto pr-1">
+                {[...deliveries].reverse().slice(0, 12).map((d) => (
+                  <div key={getStableDeliveryKey(d, match.matchId)} className="text-[11px] py-0.5 border-b border-slate-800/50 last:border-b-0 flex gap-2">
+                    <span className="font-mono text-amber-400 shrink-0 tabular-nums">
+                      {d.over}.{d.ballInOver}
+                    </span>
+                    <span className="text-slate-200 leading-snug">{d.commentary}</span>
+                  </div>
+                ))}
+                {deliveries.length === 0 && (
+                  <div className="text-[11px] text-slate-500">Press &quot;Next Ball&quot; or &quot;Play Over&quot; to begin the match.</div>
+                )}
+              </div>
+            </div>
           </div>
 
           {/* RIGHT: Bowling & Live Tactics (Bowling Team Theme) */}
           <div
-            className="lg:col-span-4 bg-[#111622] border rounded-2xl p-3 space-y-2.5 min-w-0"
+            className={`${mobileTab === 'bowling' ? 'flex' : 'hidden'} md:flex lg:col-span-4 bg-[#111622] border rounded-xl p-2.5 flex-col gap-2 min-w-0 min-h-0 h-full`}
             style={{ borderColor: bowlTheme.borderSubtle }}
           >
-            <div className="flex items-center justify-between pb-1.5 border-b" style={{ borderColor: bowlTheme.borderSubtle }}>
+            <div className="shrink-0 flex items-center justify-between pb-1.5 border-b" style={{ borderColor: bowlTheme.borderSubtle }}>
               <div className="flex items-center gap-2">
                 <TeamLogo franchiseId={bowlTeam?.id} src={bowlTeam?.assets.logo} alt={bowlTeam?.code || ''} className="w-4 h-4 object-contain" />
                 <h2 className="text-xs font-extrabold tracking-wide" style={{ color: bowlTheme.textOnDark }}>
@@ -687,7 +1027,7 @@ export function MatchCentrePage() {
                     setCardFlipped(false);
                     setInspectedPlayerId(currentBowler.playerId);
                   }}
-                  className="p-2 rounded-xl border cursor-pointer motion-safe:transition-colors hover:bg-white/[0.03]"
+                  className="shrink-0 p-2 rounded-xl border cursor-pointer motion-safe:transition-colors hover:bg-white/[0.03]"
                   style={{ backgroundColor: bowlTheme.surfaceTint, borderColor: bowlTheme.borderStrong }}
                 >
                   <div className="flex justify-between items-center gap-2 text-xs">
@@ -729,7 +1069,8 @@ export function MatchCentrePage() {
               );
             })()}
 
-            {match.status !== 'completed' && (userIsBatting || userIsBowling) && (
+            <div className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-2">
+              {match.status !== 'completed' && (userIsBatting || userIsBowling) && (
               <div className="space-y-2 pt-1.5 border-t border-slate-800 text-xs">
                 {userIsBatting && (
                   <>
@@ -1103,7 +1444,7 @@ export function MatchCentrePage() {
               </div>
             )}
 
-            <div className="pt-1.5 border-t border-slate-800 max-h-36 overflow-y-auto">
+            <div className="pt-1.5 border-t border-slate-800">
               <table className="w-full text-xs">
                 <thead className="sticky top-0 bg-[#111622] text-slate-500 text-left text-[11px]">
                   <tr>
@@ -1134,47 +1475,54 @@ export function MatchCentrePage() {
                 </tbody>
               </table>
             </div>
-          </div>
-        </div>
-
-        {/* BOTTOM: Recent Deliveries & Commentary */}
-        <div className="bg-[#111622] border border-slate-800 rounded-2xl p-3 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-xs font-bold tracking-wide text-slate-300">Ball-by-Ball Feed</h2>
-            <div className="flex gap-1 overflow-x-auto">
-              {deliveries.slice(-12).map((d) => (
-                <span
-                  key={getStableDeliveryKey(d, match.matchId)}
-                  className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${
-                    d.isWicket
-                      ? 'bg-rose-500 text-white'
-                      : d.isSix
-                        ? 'bg-purple-500 text-white'
-                        : d.isFour
-                          ? 'bg-sky-500 text-slate-950'
-                          : 'bg-slate-800 text-slate-200'
-                  }`}
-                >
-                  {d.isWicket ? 'W' : d.extraType === 'Wide' ? 'Wd' : d.extraType === 'No-ball' ? 'Nb' : d.runsBatter + d.runsExtras}
-                </span>
-              ))}
             </div>
-          </div>
-          <div className="space-y-1 max-h-44 overflow-y-auto">
-            {[...deliveries].reverse().slice(0, 15).map((d) => (
-              <div key={getStableDeliveryKey(d, match.matchId)} className="text-xs py-1 border-b border-slate-800/60 flex gap-2.5">
-                <span className="font-mono text-amber-400 shrink-0 tabular-nums">
-                  {d.over}.{d.ballInOver}
-                </span>
-                <span className="text-slate-200 leading-snug">{d.commentary}</span>
-              </div>
-            ))}
-            {deliveries.length === 0 && (
-              <div className="text-xs text-slate-500">Press &quot;Next Ball&quot; or &quot;Play Over&quot; to begin the match.</div>
-            )}
           </div>
         </div>
       </div>
+
+      {/* RESUME UNFINISHED MATCH PROMPT */}
+      {showResumePrompt && match.status === 'paused' && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-[#111622] border border-amber-500/40 rounded-2xl p-5 space-y-4 shadow-2xl">
+            <div className="space-y-1">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                Saved Match Found
+              </div>
+              <h3 className="text-lg font-black text-white">
+                {batTeam?.code} vs {bowlTeam?.code} • Inn {inn.inningsNumber}
+              </h3>
+              <p className="text-xs text-slate-300 tabular-nums">
+                Score: <strong className="text-white">{batTeam?.code} {inn.runs}/{inn.wickets}</strong> ({inn.oversText} ov)
+                {inn.target ? ` • Target ${inn.target}` : ''}
+              </p>
+              {lastSavedAt && (
+                <p className="text-[11px] text-slate-400">
+                  Last saved {new Date(lastSavedAt).toLocaleString()}
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await handlePauseToggle(false);
+                  if (ok) setShowResumePrompt(false);
+                }}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5"
+              >
+                <Play className="w-3.5 h-3.5" /> Continue Match
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate(`/league/${leagueId}/fixtures`)}
+                className="py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold text-xs"
+              >
+                Exit Match
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* IN-PAGE 3D FLOATING PLAYER QUICK PROFILE MODAL */}
       {inspectedPlayerId && (() => {

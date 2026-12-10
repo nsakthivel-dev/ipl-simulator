@@ -26,9 +26,10 @@ interface LayoutProps {
   children: React.ReactNode;
   leagueId?: string;
   franchiseId?: string;
+  hideSidebar?: boolean;
 }
 
-export function Layout({ children, leagueId, franchiseId }: LayoutProps) {
+export function Layout({ children, leagueId, franchiseId, hideSidebar = false }: LayoutProps) {
   const { user, logout } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
@@ -177,6 +178,14 @@ export function Layout({ children, leagueId, franchiseId }: LayoutProps) {
       </div>
     </div>
   );
+
+  if (hideSidebar) {
+    return (
+      <div className="min-h-[100dvh] lg:h-[100dvh] w-full lg:overflow-hidden flex flex-col bg-[#0B0F17] text-slate-100 box-border">
+        <main className="flex-1 min-h-0 w-full flex flex-col">{children}</main>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex bg-[#0B0F17] text-slate-100">

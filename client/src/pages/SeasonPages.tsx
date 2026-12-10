@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useLocation, useParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
-import { FastForward, Trophy, Award, Play, ShieldAlert, Cpu, Clock, Lock } from 'lucide-react';
+import { FastForward, Trophy, Award, Play, ShieldAlert, Cpu, Clock, Lock, CheckCircle2 } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { PlayerAvatar, TeamLogo } from '../components/AssetImages';
 import { apiFetch } from '../lib/api';
@@ -9,7 +9,10 @@ import { FRANCHISE_BY_ID } from '@shared/franchises';
 
 export function FixturesPage() {
   const { leagueId } = useParams();
+  const location = useLocation();
+  const savedBannerState = (location.state as any) || null;
   const [overview, setOverview] = useState<any>(null);
+  const [activeMatch, setActiveMatch] = useState<any>(null);
   const [simmingMode, setSimmingMode] = useState<'none' | 'next' | 'all' | string>('none');
   const [simFeedback, setSimFeedback] = useState<{
     message: string;
@@ -19,8 +22,12 @@ export function FixturesPage() {
 
   const load = async () => {
     if (!leagueId) return;
-    const ov = await apiFetch(`/api/leagues/${leagueId}`);
+    const [ov, activeRes] = await Promise.all([
+      apiFetch(`/api/leagues/${leagueId}`),
+      apiFetch<{ activeMatch: any }>(`/api/matches/league/${leagueId}/active`).catch(() => ({ activeMatch: null })),
+    ]);
     setOverview(ov);
+    setActiveMatch(activeRes?.activeMatch || null);
   };
 
   useEffect(() => {
@@ -154,6 +161,50 @@ export function FixturesPage() {
             </button>
           </div>
         </div>
+
+        {savedBannerState?.matchSaved && (
+          <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 flex flex-wrap items-center justify-between gap-3 text-xs text-emerald-200">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>
+                <strong>Match Saved:</strong>{' '}
+                {savedBannerState.savedSummary || 'Progress persisted safely.'} You can resume anytime from the exact ball.
+              </span>
+            </div>
+            {savedBannerState.savedFixtureId && (
+              <Link
+                to={`/league/${leagueId}/match/${savedBannerState.savedFixtureId}`}
+                className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold"
+              >
+                Continue Match
+              </Link>
+            )}
+          </div>
+        )}
+
+        {activeMatch && (
+          <div className="p-3.5 rounded-xl bg-sky-500/10 border border-sky-500/35 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5">
+              <Play className="w-4 h-4 text-sky-400 shrink-0" />
+              <div>
+                <div className="font-bold text-sky-300 uppercase tracking-wider text-[10px]">
+                  Unfinished Match ({activeMatch.status === 'paused' ? 'Paused' : 'In Progress'})
+                </div>
+                <div className="text-white font-semibold mt-0.5 tabular-nums">
+                  {FRANCHISE_BY_ID[activeMatch.homeFranchiseId]?.code} vs {FRANCHISE_BY_ID[activeMatch.awayFranchiseId]?.code} •{' '}
+                  {FRANCHISE_BY_ID[activeMatch.battingFranchiseId]?.code} {activeMatch.runs}/{activeMatch.wickets} ({activeMatch.oversText} ov)
+                  {activeMatch.target ? ` • Target ${activeMatch.target}` : ''}
+                </div>
+              </div>
+            </div>
+            <Link
+              to={`/league/${leagueId}/match/${activeMatch.fixtureId}`}
+              className="px-3.5 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold"
+            >
+              Continue Match
+            </Link>
+          </div>
+        )}
 
         {myNextFixture && (
           <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center justify-between gap-3 text-xs">

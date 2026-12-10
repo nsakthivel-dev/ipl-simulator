@@ -474,6 +474,7 @@ export async function updateLiveTactics(params: {
   newBowlerId?: string;
   endAssignment?: { end: 1 | 2; bowlerId: string };
 }) {
+  return withFixtureStepLock(params.fixtureId, async () => {
   const db = await getDb();
   const mRows = await db.select().from(matches).where(eq(matches.fixtureId, params.fixtureId));
   const m = mRows[0];
@@ -602,12 +603,16 @@ export async function updateLiveTactics(params: {
     inn.bowlerReplacementRequired = false;
   }
 
+  state.revision = (state.revision || 0) + 1;
+  state.lastSavedAt = new Date().toISOString();
+
   await db
     .update(matches)
     .set({ stateSnapshot: state as unknown as Record<string, unknown> })
     .where(eq(matches.id, m.id));
 
   return state;
+  });
 }
 
 export async function stepMatch(
@@ -646,6 +651,9 @@ export async function stepMatch(
       nextState = res.state;
       newDeliveries = res.deliveries;
     }
+
+    nextState.revision = (state.revision || 0) + 1;
+    nextState.lastSavedAt = new Date().toISOString();
 
     const db = await getDb();
     // Persist deliveries idempotently in a single batch using stable delivery IDs
@@ -709,6 +717,108 @@ export async function stepMatch(
     }
     return result;
   });
+}
+
+export async function pauseMatch(fixtureId: string, paused: boolean): Promise<LiveMatchState> {
+  return withFixtureStepLock(fixtureId, async () => {
+    const db = await getDb();
+    const mRows = await db.select().from(matches).where(eq(matches.fixtureId, fixtureId));
+    const m = mRows[0];
+    if (!m) throw new Error('Match not found');
+    const state = m.stateSnapshot as unknown as LiveMatchState;
+    if (state.status === 'completed') {
+      throw new Error('Match already completed');
+    }
+    const nextStatus = paused ? 'paused' : 'in_progress';
+    state.status = nextStatus;
+    state.revision = (state.revision || 0) + 1;
+    state.lastSavedAt = new Date().toISOString();
+
+    await db
+      .update(matches)
+      .set({ status: nextStatus, stateSnapshot: state as unknown as Record<string, unknown> })
+      .where(eq(matches.id, m.id));
+    await db
+      .update(fixtures)
+      .set({ status: paused ? 'PAUSED' : 'IN_PROGRESS' })
+      .where(eq(fixtures.id, fixtureId));
+
+    return state;
+  });
+}
+
+export async function saveMatchSnapshot(
+  fixtureId: string,
+  options?: { pause?: boolean }
+): Promise<{ match: LiveMatchState; savedAt: string; revision: number }> {
+  return withFixtureStepLock(fixtureId, async () => {
+    const db = await getDb();
+    const mRows = await db.select().from(matches).where(eq(matches.fixtureId, fixtureId));
+    const m = mRows[0];
+    if (!m) throw new Error('Match not found');
+
+    const state = m.stateSnapshot as unknown as LiveMatchState;
+    if (options?.pause && state.status !== 'completed') {
+      state.status = 'paused';
+    }
+    const savedAt = new Date().toISOString();
+    state.revision = (state.revision || 0) + 1;
+    state.lastSavedAt = savedAt;
+
+    await db
+      .update(matches)
+      .set({
+        status: state.status,
+        currentInnings: state.currentInnings,
+        stateSnapshot: state as unknown as Record<string, unknown>,
+      })
+      .where(eq(matches.id, m.id));
+
+    if (options?.pause && state.status === 'paused') {
+      await db
+        .update(fixtures)
+        .set({ status: 'PAUSED' })
+        .where(eq(fixtures.id, fixtureId));
+    }
+
+    return { match: state, savedAt, revision: state.revision };
+  });
+}
+
+export async function getActiveMatchForLeague(leagueId: string) {
+  const db = await getDb();
+  const mRows = await db
+    .select()
+    .from(matches)
+    .where(eq(matches.leagueId, leagueId))
+    .orderBy(desc(matches.startedAt));
+
+  const active = mRows.find((m) => m.status === 'in_progress' || m.status === 'paused');
+  if (!active) return null;
+
+  const snap = active.stateSnapshot as unknown as LiveMatchState;
+  const inn = snap.currentInnings === 1 ? snap.innings1 : snap.innings2;
+  const fxRows = await db.select().from(fixtures).where(eq(fixtures.id, active.fixtureId));
+  const fx = fxRows[0] || null;
+
+  return {
+    matchId: active.id,
+    fixtureId: active.fixtureId,
+    leagueId: active.leagueId,
+    status: active.status,
+    homeFranchiseId: snap.homeFranchiseId,
+    awayFranchiseId: snap.awayFranchiseId,
+    currentInnings: snap.currentInnings,
+    battingFranchiseId: inn?.battingFranchiseId || snap.homeFranchiseId,
+    runs: inn?.runs ?? 0,
+    wickets: inn?.wickets ?? 0,
+    oversText: inn?.oversText ?? '0.0',
+    target: inn?.target ?? null,
+    lastSavedAt: snap.lastSavedAt || null,
+    revision: snap.revision ?? 0,
+    scheduledLabel: fx?.scheduledLabel || '',
+    venue: fx?.venue || '',
+  };
 }
 
 async function finalizeCompletedMatch(state: LiveMatchState, ctx: MatchEngineContext) {

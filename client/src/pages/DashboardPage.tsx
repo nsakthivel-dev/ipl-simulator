@@ -9,6 +9,7 @@ import { FRANCHISE_BY_ID } from '@shared/franchises';
 export function DashboardPage() {
   const [leagues, setLeagues] = useState<any[]>([]);
   const [activeOverview, setActiveOverview] = useState<any | null>(null);
+  const [activeMatch, setActiveMatch] = useState<any | null>(null);
   const [squadData, setSquadData] = useState<any | null>(null);
   const [statsData, setStatsData] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
@@ -23,13 +24,15 @@ export function DashboardPage() {
         setLeagues(res.leagues);
         const primary = res.leagues[0];
         if (primary) {
-          const [ov, sq, st] = await Promise.all([
+          const [ov, sq, st, activeRes] = await Promise.all([
             apiFetch(`/api/leagues/${primary.id}`),
             apiFetch(`/api/leagues/${primary.id}/squad/${primary.myFranchiseId}`),
             apiFetch(`/api/leagues/${primary.id}/stats`),
+            apiFetch<{ activeMatch: any }>(`/api/matches/league/${primary.id}/active`).catch(() => ({ activeMatch: null })),
           ]);
           if (!mounted) return;
           setActiveOverview(ov);
+          setActiveMatch(activeRes?.activeMatch || null);
           setSquadData(sq);
           setStatsData(st);
         }
@@ -220,7 +223,10 @@ export function DashboardPage() {
                       to={`/league/${league.id}/match/${upcomingMatch.id}`}
                       className="flex-1 text-center py-2 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 font-bold text-xs border border-sky-500/30"
                     >
-                      Resume Match
+                      Continue Match
+                      {activeMatch && activeMatch.fixtureId === upcomingMatch.id
+                        ? ` (${FRANCHISE_BY_ID[activeMatch.battingFranchiseId]?.code} ${activeMatch.runs}/${activeMatch.wickets} • ${activeMatch.oversText})`
+                        : ''}
                     </Link>
                   )}
                 </div>

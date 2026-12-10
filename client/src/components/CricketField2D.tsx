@@ -7,6 +7,8 @@ interface CricketField2DProps {
   onChange?: (next: FielderPosition[]) => void;
   currentOver?: number;
   lastShot?: { angleDeg?: number; distance?: number; isFour?: boolean; isSix?: boolean; isWicket?: boolean } | null;
+  className?: string;
+  svgClassName?: string;
 }
 
 export function CricketField2D({
@@ -15,6 +17,8 @@ export function CricketField2D({
   onChange,
   currentOver = 0,
   lastShot,
+  className = '',
+  svgClassName = '',
 }: CricketField2DProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -64,14 +68,14 @@ export function CricketField2D({
       : null;
 
   return (
-    <div className="flex flex-col items-center">
+    <div className={`w-full flex flex-col items-center justify-center min-h-0 ${className}`}>
       <svg
         ref={svgRef}
         viewBox="0 0 360 360"
         onClick={handleSvgClick}
-        className={`w-full max-w-[300px] xl:max-w-[328px] aspect-square rounded-full select-none ${
+        className={`w-full max-w-[280px] sm:max-w-[320px] lg:max-w-[min(34dvh,320px)] xl:max-w-[min(42dvh,380px)] aspect-square rounded-full select-none ${
           editable && selectedId ? 'cursor-crosshair' : ''
-        }`}
+        } ${svgClassName}`}
       >
         {/* Outfield */}
         <circle cx={cx} cy={cy} r={maxR + 12} fill="#14532D" stroke="#22C55E" strokeWidth="2" strokeOpacity="0.4" />

@@ -392,6 +392,8 @@ export interface LiveMatchState {
   playerOfTheMatch?: import('./playerOfTheMatch.js').PlayerOfTheMatchSummary | null;
   homeTactics: MatchTacticsPlan;
   awayTactics: MatchTacticsPlan;
+  revision?: number;
+  lastSavedAt?: string;
 }
 
 export interface AuctionImportPayload {
