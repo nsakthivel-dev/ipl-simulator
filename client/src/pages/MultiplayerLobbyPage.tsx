@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
-import { Copy, Check, Play, Users, Link2 } from 'lucide-react';
+import { Copy, Check, Play, Users, Link2, RefreshCw, Ban } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { PlayerAvatar, TeamLogo } from '../components/AssetImages';
 import { FRANCHISES, FRANCHISE_BY_ID } from '@shared/franchises';
@@ -26,7 +26,41 @@ export function MultiplayerLobbyPage() {
   const [displayName, setDisplayName] = useState(user?.displayName || 'Captain');
   const [joinFranchiseId, setJoinFranchiseId] = useState(FRANCHISES[1].id);
   const [copied, setCopied] = useState(false);
+  const [copiedInvId, setCopiedInvId] = useState<string | null>(null);
   const [error, setError] = useState('');
+
+  const handleCopyAuctionInvite = (invId: string, token: string) => {
+    const url = `${window.location.origin}/auction-join/${token}`;
+    navigator.clipboard.writeText(url);
+    setCopiedInvId(invId);
+    setTimeout(() => setCopiedInvId(null), 2000);
+  };
+
+  const handleResendAuctionInvite = async (invId: string) => {
+    if (!overview?.league?.id) return;
+    setError('');
+    try {
+      await apiFetch(`/api/auction/leagues/${overview.league.id}/invites/${invId}/resend`, {
+        method: 'POST',
+      });
+      await loadLobby(overview.league.id);
+    } catch (err: any) {
+      setError(err.message || 'Failed to resend invitation');
+    }
+  };
+
+  const handleCancelAuctionInvite = async (invId: string) => {
+    if (!overview?.league?.id) return;
+    setError('');
+    try {
+      await apiFetch(`/api/auction/leagues/${overview.league.id}/invites/${invId}/cancel`, {
+        method: 'POST',
+      });
+      await loadLobby(overview.league.id);
+    } catch (err: any) {
+      setError(err.message || 'Failed to cancel invitation');
+    }
+  };
 
   const loadLobby = async (lid: string) => {
     try {
@@ -162,7 +196,8 @@ export function MultiplayerLobbyPage() {
           </div>
         )}
 
-        {/* Join Form */}
+        {/* Join Form — Standalone Simulator Multiplayer only */}
+        {!overview?.auctionIntegration && (
         <form onSubmit={handleJoin} className="bg-[#111622] border border-slate-800 rounded-xl p-5 space-y-4">
           <div className="text-sm font-bold text-white flex items-center gap-2">
             <Link2 className="w-4 h-4 text-sky-400" />
@@ -219,6 +254,7 @@ export function MultiplayerLobbyPage() {
             Join League
           </button>
         </form>
+        )}
 
         {/* Active Lobby Room */}
         {overview && (
@@ -230,12 +266,15 @@ export function MultiplayerLobbyPage() {
                 </div>
                 <h2 className="text-xl font-bold text-white">{overview.league.name}</h2>
                 {overview.auctionIntegration && (
-                  <div className="mt-1.5 p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/35 text-xs">
+                  <div className="mt-2 p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/35 text-xs space-y-1">
                     <div className="font-extrabold uppercase tracking-wider text-emerald-400">
-                      YOUR LEAGUE IS READY — INVITE YOUR AUCTION PARTICIPANTS.
+                      Auction-Imported Shared League •{' '}
+                      {overview.auctionIntegration.auctionType === 'mega' ? 'Mega Auction' : 'Normal Auction'}
                     </div>
-                    <div className="text-[11px] text-slate-300 mt-0.5">
-                      Share Join Code <span className="font-mono font-bold text-amber-300">{overview.league.roomCode}</span> or the invitation link below. Imported from Auction: {overview.auctionIntegration.auctionRoomId}
+                    <div className="text-[11px] text-slate-300 flex flex-wrap gap-x-4 gap-y-1">
+                      <span>League ID: <span className="font-mono text-white">{overview.league.id.slice(0, 12)}</span></span>
+                      <span>Total Franchises: <span className="text-white font-semibold">10</span></span>
+                      <span>Status: <span className="text-amber-300 font-semibold uppercase">{overview.league.status}</span></span>
                     </div>
                   </div>
                 )}
@@ -277,6 +316,73 @@ export function MultiplayerLobbyPage() {
                 )}
               </div>
             </div>
+
+            {overview.auctionIntegration && (overview.auctionInvitations || []).length > 0 && (
+              <div className="border-t border-slate-800 pt-4">
+                <div className="text-xs font-semibold uppercase text-slate-400 mb-3">
+                  Auction Participant Invitations ({(overview.auctionInvitations || []).length})
+                </div>
+                <div className="grid sm:grid-cols-2 gap-3">
+                  {(overview.auctionInvitations || []).map((inv: any) => {
+                    const f = FRANCHISE_BY_ID[inv.franchiseId];
+                    const isAccepted = inv.invitationStatus === 'ACCEPTED' || inv.invitationStatus === 'JOINED';
+                    const statusColor = isAccepted
+                      ? 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30'
+                      : inv.invitationStatus === 'PENDING'
+                      ? 'text-amber-300 bg-amber-500/15 border-amber-500/30'
+                      : 'text-rose-300 bg-rose-500/15 border-rose-500/30';
+                    return (
+                      <div key={inv.id} className="p-3.5 rounded-xl bg-slate-900 border border-slate-800 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <TeamLogo franchiseId={f?.id} src={f?.assets.logo} alt={f?.code || ''} className="w-8 h-8 object-contain shrink-0" />
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-white truncate">
+                                {inv.displayName} {inv.isHost ? '(Host)' : ''}
+                              </div>
+                              <div className="text-[11px] text-slate-400">
+                                {f?.name} • {inv.squadCount} players
+                              </div>
+                            </div>
+                          </div>
+                          <span className={`px-2 py-0.5 rounded border text-[10px] font-bold ${statusColor}`}>
+                            {inv.invitationStatus}
+                          </span>
+                        </div>
+                        {overview.isHost && !inv.isHost && !isAccepted && (
+                          <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-800/80">
+                            {inv.inviteToken && (
+                              <button
+                                type="button"
+                                onClick={() => handleCopyAuctionInvite(inv.id, inv.inviteToken)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-white"
+                              >
+                                {copiedInvId === inv.id ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                                {copiedInvId === inv.id ? 'Copied' : 'Copy Link'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleResendAuctionInvite(inv.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-sky-500/20 hover:bg-sky-500/30 text-[11px] font-semibold text-sky-300"
+                            >
+                              <RefreshCw className="w-3 h-3" /> Resend
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCancelAuctionInvite(inv.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-[11px] font-semibold text-rose-300"
+                            >
+                              <Ban className="w-3 h-3" /> Cancel
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div>
               <div className="text-xs font-semibold uppercase text-slate-400 mb-3 flex items-center gap-1.5">

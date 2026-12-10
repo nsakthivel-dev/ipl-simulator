@@ -19,7 +19,7 @@ export function AuthPage() {
   const { refreshUser } = useAuth();
   const navigate = useNavigate();
   const nextUrl = searchParams.get('next') || '/dashboard';
-  const isAuctionHandoff = nextUrl.startsWith('/auction-join/');
+  const isAuctionHandoff = nextUrl.startsWith('/auction-join/') || nextUrl.startsWith('/auction-import/');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

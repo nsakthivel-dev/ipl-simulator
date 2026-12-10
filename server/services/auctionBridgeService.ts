@@ -17,6 +17,7 @@ import {
   pointsTables,
   playerSeasonStats,
   auditEvents,
+  pendingAuctionImports,
   auctionGameIntegrations,
   auctionParticipantMappings,
   auctionSquadImports,
@@ -45,6 +46,7 @@ const launchPayloadSchema = z.object({
   roomCode: z.string().min(2).max(20),
   seasonName: z.string().min(2).max(80).default('TATA IPL 2027'),
   leagueName: z.string().min(2).max(120).optional(),
+  auctionType: z.enum(['normal', 'mega']).optional(),
   auctionMode: z.enum(['solo', 'multiplayer']).optional(),
   completedAt: z.string().optional(),
   selectedHumanFranchise: z.string().optional(),
@@ -193,7 +195,10 @@ async function ensureBridgeSystemUser() {
   }
 }
 
-export async function launchLeagueFromAuction(rawPayload: unknown) {
+export async function launchLeagueFromAuction(
+  rawPayload: unknown,
+  authenticatedHost?: { userId: string; displayName: string }
+) {
   const parsed = launchPayloadSchema.safeParse(rawPayload);
   if (!parsed.success) {
     throw new Error(
@@ -262,7 +267,12 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
     payload.leagueName ||
     (isSolo ? `IPL 2027 — Auction League (${payload.roomCode})` : `IPL ${payload.roomCode} Auction Season`);
 
-  await ensureBridgeSystemUser();
+  if (!authenticatedHost) {
+    await ensureBridgeSystemUser();
+  }
+  const effectiveHostUserId = authenticatedHost ? authenticatedHost.userId : BRIDGE_SYSTEM_USER_ID;
+  const auctionType = payload.auctionType === 'mega' ? 'mega' : 'normal';
+  const auctionMode = isSolo ? 'solo' : 'multiplayer';
 
   const leagueId = `lg_${crypto.randomUUID()}`;
   const roomCode = makeRoomCode();
@@ -297,7 +307,7 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
       seasonName: payload.seasonName || 'TATA IPL 2027',
       mode: leagueMode,
       status: leagueStatus,
-      hostUserId: BRIDGE_SYSTEM_USER_ID,
+      hostUserId: effectiveHostUserId,
       roomCode,
       rules,
     });
@@ -306,7 +316,7 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
       id: `inv_${crypto.randomUUID()}`,
       leagueId,
       token: crypto.randomBytes(12).toString('hex'),
-      createdByUserId: BRIDGE_SYSTEM_USER_ID,
+      createdByUserId: effectiveHostUserId,
       maxUses: 10,
       usesCount: 0,
       expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
@@ -317,7 +327,11 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
       auctionRoomId: payload.auctionRoomId,
       auctionResultId: payload.auctionResultId,
       cricketLeagueId: leagueId,
+      auctionType,
+      auctionMode,
+      leagueName,
       hostAuctionUserId: payload.hostUserId,
+      hostCricketUserId: authenticatedHost ? authenticatedHost.userId : null,
       importStatus: 'COMPLETED',
       dataVersion: payload.dataVersion || '1.0',
       missingPlayerReport: [],
@@ -335,18 +349,35 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
       humanFranchiseIds.add(franchise.id);
 
       const inviteToken = `auc_${crypto.randomBytes(16).toString('hex')}`;
+      const isAuthenticatedHostPart = Boolean(authenticatedHost && part.isHost);
       await tx.insert(auctionParticipantMappings).values({
         id: `apm_${crypto.randomUUID()}`,
         integrationId,
         auctionRoomId: payload.auctionRoomId,
         auctionUserId: part.auctionUserId,
-        displayName: part.displayName,
+        displayName: isAuthenticatedHostPart ? authenticatedHost!.displayName || part.displayName : part.displayName,
+        cricketUserId: isAuthenticatedHostPart ? authenticatedHost!.userId : null,
         franchiseId: franchise.id,
         isHost: part.isHost,
         inviteToken,
-        invitationStatus: 'PENDING',
+        invitationStatus: isAuthenticatedHostPart ? 'ACCEPTED' : 'PENDING',
+        joinedAt: isAuthenticatedHostPart ? new Date() : null,
         expiresAt,
       });
+
+      if (isAuthenticatedHostPart) {
+        await tx.insert(leagueParticipants).values({
+          id: `lp_${crypto.randomUUID()}`,
+          leagueId,
+          userId: authenticatedHost!.userId,
+          franchiseId: franchise.id,
+          displayName: authenticatedHost!.displayName || part.displayName,
+          isAI: false,
+          aiPersonality: franchise.aiPersonality,
+          isReady: true,
+          isConnected: true,
+        });
+      }
 
       participantInvites.push({
         auctionUserId: part.auctionUserId,
@@ -589,11 +620,20 @@ export async function launchLeagueFromAuction(rawPayload: unknown) {
       for (let i = 0; i < squadSummaryList.length; i++) {
         const p = squadSummaryList[i];
         const orderIdx = battingOrder.indexOf(p.id);
+        const { playerId: _omit, ...attrSnapshot } = (p.attributes as unknown as Record<string, number> & { playerId?: string });
         squadPlayersBatch.push({
           id: `sp_${crypto.randomUUID()}`,
           squadId,
+          leagueId,
+          seasonName: payload.seasonName || 'TATA IPL 2027',
           playerId: p.id,
           purchasePrice: p.purchasePrice ?? 200,
+          currentOvr: p.overallRating,
+          battingRating: p.battingRating,
+          bowlingRating: p.bowlingRating,
+          fieldingRating: p.fieldingRating,
+          morale: 75,
+          instanceAttributes: attrSnapshot,
           inPlayingXI: xiSet.has(p.id),
           battingOrder: orderIdx >= 0 ? orderIdx + 1 : 99,
           bowlingPriority: p.bowlingStyle !== 'None' ? Math.max(1, 100 - p.bowlingRating) : 99,
@@ -837,6 +877,10 @@ export async function claimAuctionInvite(params: {
     throw new Error('This auction invitation has expired');
   }
 
+  if (mapping.invitationStatus === 'DECLINED' || mapping.invitationStatus === 'CANCELLED') {
+    throw new Error(`This auction invitation was ${mapping.invitationStatus.toLowerCase()}`);
+  }
+
   if (mapping.cricketUserId && mapping.cricketUserId !== params.userId) {
     throw new Error('This franchise invitation is already claimed by another manager account');
   }
@@ -946,14 +990,354 @@ export async function claimAuctionInvite(params: {
   await syncLeagueFixturesControl(leagueId);
 
   const [leagueRow] = await db.select().from(leagues).where(eq(leagues.id, leagueId));
+  const [sqRow] = await db
+    .select()
+    .from(squads)
+    .where(and(eq(squads.leagueId, leagueId), eq(squads.franchiseId, mapping.franchiseId)));
+  const spRows = sqRow
+    ? await db.select({ id: squadPlayers.id }).from(squadPlayers).where(eq(squadPlayers.squadId, sqRow.id))
+    : [];
 
   return {
     ok: true,
     leagueId,
+    leagueName: leagueRow?.name || 'IPL Auction League',
     leagueMode: leagueRow?.mode || 'multiplayer_live',
     franchiseId: mapping.franchiseId,
     franchiseCode: franchise.code,
+    franchiseName: franchise.name,
+    squadCount: spRows.length,
+    membershipStatus: 'ACTIVE',
     isHost: mapping.isHost,
     reconnected,
   };
+}
+
+export async function createOrUpdatePendingAuctionHandoff(rawPayload: unknown) {
+  const parsed = launchPayloadSchema.safeParse(rawPayload);
+  if (!parsed.success) {
+    throw new Error(
+      `Invalid pending auction payload: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`
+    );
+  }
+  const payload = parsed.data;
+  const db = await getDb();
+
+  // Check if league was already created for this auctionRoomId
+  const existingInteg = await db
+    .select()
+    .from(auctionGameIntegrations)
+    .where(eq(auctionGameIntegrations.auctionRoomId, payload.auctionRoomId));
+
+  if (existingInteg[0] && existingInteg[0].importStatus === 'COMPLETED') {
+    const integ = existingInteg[0];
+    const [lg] = await db.select().from(leagues).where(eq(leagues.id, integ.cricketLeagueId));
+    const mappings = await db
+      .select()
+      .from(auctionParticipantMappings)
+      .where(eq(auctionParticipantMappings.integrationId, integ.id));
+
+    return {
+      ok: true as const,
+      alreadyCreated: true,
+      pendingToken: null,
+      integrationId: integ.id,
+      leagueId: integ.cricketLeagueId,
+      leagueMode: lg?.mode || 'multiplayer_live',
+      leagueName: lg?.name || '',
+      roomCode: lg?.roomCode || '',
+      participantInvites: mappings.map((m) => ({
+        auctionUserId: m.auctionUserId,
+        displayName: m.displayName,
+        franchiseId: m.franchiseId,
+        franchiseCode: FRANCHISE_BY_ID[m.franchiseId]?.code || '',
+        isHost: m.isHost,
+        inviteToken: m.inviteToken,
+      })),
+    };
+  }
+
+  const isSolo =
+    payload.auctionMode === 'solo' ||
+    (payload.participants.length === 1 &&
+      payload.bots.length === 9 &&
+      (payload.auctionRoomId.startsWith('solo-') || payload.auctionRoomId.startsWith('solo_')));
+  const auctionType = payload.auctionType === 'mega' ? 'mega' : 'normal';
+  const auctionMode = isSolo ? 'solo' : 'multiplayer';
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+
+  const existingPending = await db
+    .select()
+    .from(pendingAuctionImports)
+    .where(eq(pendingAuctionImports.auctionRoomId, payload.auctionRoomId));
+
+  if (existingPending[0]) {
+    if (existingPending[0].status === 'CREATED' && existingPending[0].createdLeagueId) {
+      const [lg] = await db.select().from(leagues).where(eq(leagues.id, existingPending[0].createdLeagueId));
+      return {
+        ok: true as const,
+        alreadyCreated: true,
+        pendingToken: existingPending[0].pendingToken,
+        leagueId: existingPending[0].createdLeagueId,
+        leagueMode: lg?.mode || (isSolo ? 'single_player' : 'multiplayer_live'),
+        leagueName: lg?.name || '',
+        roomCode: lg?.roomCode || '',
+        participantInvites: [],
+      };
+    }
+
+    await db
+      .update(pendingAuctionImports)
+      .set({
+        rawPayload: payload as unknown as Record<string, unknown>,
+        auctionType,
+        auctionMode,
+        status: 'PENDING',
+        expiresAt,
+        updatedAt: new Date(),
+      })
+      .where(eq(pendingAuctionImports.id, existingPending[0].id));
+
+    return {
+      ok: true as const,
+      alreadyCreated: false,
+      pendingToken: existingPending[0].pendingToken,
+      auctionRoomId: payload.auctionRoomId,
+      auctionType,
+      auctionMode,
+    };
+  }
+
+  const pendingToken = `pnd_${crypto.randomBytes(16).toString('hex')}`;
+  await db.insert(pendingAuctionImports).values({
+    id: `pai_${crypto.randomUUID()}`,
+    pendingToken,
+    auctionRoomId: payload.auctionRoomId,
+    auctionType,
+    auctionMode,
+    hostAuctionUserId: payload.hostUserId,
+    rawPayload: payload as unknown as Record<string, unknown>,
+    status: 'PENDING',
+    expiresAt,
+  });
+
+  return {
+    ok: true as const,
+    alreadyCreated: false,
+    pendingToken,
+    auctionRoomId: payload.auctionRoomId,
+    auctionType,
+    auctionMode,
+  };
+}
+
+export async function getPendingAuctionHandoff(pendingToken: string) {
+  const db = await getDb();
+  const [row] = await db
+    .select()
+    .from(pendingAuctionImports)
+    .where(eq(pendingAuctionImports.pendingToken, pendingToken));
+
+  if (!row) return null;
+  const expired = row.expiresAt < new Date() && row.status !== 'CREATED';
+  const payload = row.rawPayload as z.infer<typeof launchPayloadSchema>;
+
+  const franchisesSummary = (payload.franchises || []).map((f) => ({
+    franchiseCode: f.franchiseCode,
+    name: f.name,
+    squadSize: f.players?.length ?? f.squadSize ?? 0,
+    purseRemainingCr: f.purseRemainingCr,
+  }));
+
+  return {
+    pendingToken: row.pendingToken,
+    auctionRoomId: row.auctionRoomId,
+    auctionResultId: payload.auctionResultId,
+    auctionType: row.auctionType,
+    auctionMode: row.auctionMode,
+    leagueName:
+      payload.leagueName ||
+      (row.auctionMode === 'solo'
+        ? `IPL 2027 — Auction League (${payload.roomCode})`
+        : `IPL ${payload.roomCode} Auction Season`),
+    seasonName: payload.seasonName || 'TATA IPL 2027',
+    status: expired ? 'EXPIRED' : row.status,
+    expired,
+    alreadyCreated: row.status === 'CREATED' && Boolean(row.createdLeagueId),
+    createdLeagueId: row.createdLeagueId,
+    participants: payload.participants || [],
+    botsCount: (payload.bots || []).length,
+    franchises: franchisesSummary,
+  };
+}
+
+export async function createLeagueFromPendingHandoff(params: {
+  pendingToken: string;
+  userId: string;
+  userDisplayName: string;
+  leagueNameOverride?: string;
+}) {
+  const db = await getDb();
+  const [row] = await db
+    .select()
+    .from(pendingAuctionImports)
+    .where(eq(pendingAuctionImports.pendingToken, params.pendingToken));
+
+  if (!row) {
+    throw new Error('Pending auction import session not found');
+  }
+  if (row.status === 'CREATED' && row.createdLeagueId) {
+    const [lg] = await db.select().from(leagues).where(eq(leagues.id, row.createdLeagueId));
+    return {
+      ok: true as const,
+      idempotent: true,
+      leagueId: row.createdLeagueId,
+      leagueMode: lg?.mode || (row.auctionMode === 'solo' ? 'single_player' : 'multiplayer_live'),
+      leagueName: lg?.name || '',
+      roomCode: lg?.roomCode || '',
+    };
+  }
+  if (row.expiresAt < new Date()) {
+    await db
+      .update(pendingAuctionImports)
+      .set({ status: 'EXPIRED', updatedAt: new Date() })
+      .where(eq(pendingAuctionImports.id, row.id));
+    throw new Error('Pending auction import session has expired');
+  }
+
+  const rawPayload = { ...(row.rawPayload || {}) } as Record<string, unknown>;
+  if (params.leagueNameOverride && params.leagueNameOverride.trim().length >= 2) {
+    rawPayload.leagueName = params.leagueNameOverride.trim();
+  }
+
+  const result = await launchLeagueFromAuction(rawPayload, {
+    userId: params.userId,
+    displayName: params.userDisplayName,
+  });
+
+  await db
+    .update(pendingAuctionImports)
+    .set({
+      status: 'CREATED',
+      createdLeagueId: result.leagueId,
+      createdByUserId: params.userId,
+      updatedAt: new Date(),
+    })
+    .where(eq(pendingAuctionImports.id, row.id));
+
+  return result;
+}
+
+export async function declineAuctionInvite(params: { inviteToken: string; userId: string }) {
+  const db = await getDb();
+  const [mapping] = await db
+    .select()
+    .from(auctionParticipantMappings)
+    .where(eq(auctionParticipantMappings.inviteToken, params.inviteToken));
+
+  if (!mapping) throw new Error('Auction invitation not found');
+  if (mapping.cricketUserId && mapping.cricketUserId !== params.userId) {
+    throw new Error('You cannot decline another manager’s invitation');
+  }
+  if (mapping.invitationStatus === 'JOINED' || mapping.invitationStatus === 'ACCEPTED') {
+    throw new Error('This invitation has already been accepted');
+  }
+
+  await db
+    .update(auctionParticipantMappings)
+    .set({
+      invitationStatus: 'DECLINED',
+      cricketUserId: params.userId,
+    })
+    .where(eq(auctionParticipantMappings.id, mapping.id));
+
+  return { ok: true as const, status: 'DECLINED' as const };
+}
+
+export async function resendAuctionInvite(params: {
+  leagueId: string;
+  mappingId: string;
+  hostUserId: string;
+}) {
+  const db = await getDb();
+  const [lg] = await db.select().from(leagues).where(eq(leagues.id, params.leagueId));
+  if (!lg || lg.hostUserId !== params.hostUserId) {
+    const err: any = new Error('Only the league host can resend invitations');
+    err.status = 403;
+    throw err;
+  }
+
+  const [integ] = await db
+    .select()
+    .from(auctionGameIntegrations)
+    .where(eq(auctionGameIntegrations.cricketLeagueId, params.leagueId));
+  if (!integ) throw new Error('Auction integration not found for this league');
+
+  const [mapping] = await db
+    .select()
+    .from(auctionParticipantMappings)
+    .where(
+      and(
+        eq(auctionParticipantMappings.id, params.mappingId),
+        eq(auctionParticipantMappings.integrationId, integ.id)
+      )
+    );
+  if (!mapping) throw new Error('Invitation not found');
+  if (mapping.invitationStatus === 'JOINED' || mapping.invitationStatus === 'ACCEPTED') {
+    throw new Error('Participant has already accepted this invitation');
+  }
+
+  const newToken = `auc_${crypto.randomBytes(16).toString('hex')}`;
+  const newExpires = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+  await db
+    .update(auctionParticipantMappings)
+    .set({
+      inviteToken: newToken,
+      invitationStatus: 'PENDING',
+      expiresAt: newExpires,
+    })
+    .where(eq(auctionParticipantMappings.id, mapping.id));
+
+  return { ok: true as const, inviteToken: newToken, invitationStatus: 'PENDING' as const, expiresAt: newExpires };
+}
+
+export async function cancelAuctionInvite(params: {
+  leagueId: string;
+  mappingId: string;
+  hostUserId: string;
+}) {
+  const db = await getDb();
+  const [lg] = await db.select().from(leagues).where(eq(leagues.id, params.leagueId));
+  if (!lg || lg.hostUserId !== params.hostUserId) {
+    const err: any = new Error('Only the league host can cancel invitations');
+    err.status = 403;
+    throw err;
+  }
+
+  const [integ] = await db
+    .select()
+    .from(auctionGameIntegrations)
+    .where(eq(auctionGameIntegrations.cricketLeagueId, params.leagueId));
+  if (!integ) throw new Error('Auction integration not found for this league');
+
+  const [mapping] = await db
+    .select()
+    .from(auctionParticipantMappings)
+    .where(
+      and(
+        eq(auctionParticipantMappings.id, params.mappingId),
+        eq(auctionParticipantMappings.integrationId, integ.id)
+      )
+    );
+  if (!mapping) throw new Error('Invitation not found');
+  if (mapping.invitationStatus === 'JOINED' || mapping.invitationStatus === 'ACCEPTED') {
+    throw new Error('Cannot cancel an already accepted invitation');
+  }
+
+  await db
+    .update(auctionParticipantMappings)
+    .set({ invitationStatus: 'CANCELLED' })
+    .where(eq(auctionParticipantMappings.id, mapping.id));
+
+  return { ok: true as const, invitationStatus: 'CANCELLED' as const };
 }

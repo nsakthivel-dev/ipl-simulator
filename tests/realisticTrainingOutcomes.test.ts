@@ -223,11 +223,12 @@ describe('Realistic Training Outcomes — Probability Engine & Persistence', () 
     expect(pRow.overallRating).toBe(initialOvr);
 
     const [attrRow] = await db.select().from(playerAttributes).where(eq(playerAttributes.playerId, batter.id));
-    expect(attrRow.power).toBe(sel.newValue);
+    expect(attrRow.power).toBe(sel.previousValue);
 
     const [sqRow] = await db.select().from(squads).where(eq(squads.leagueId, leagueId));
     const spRows = await db.select().from(squadPlayers).where(eq(squadPlayers.playerId, batter.id));
     const mySp = spRows.find((r) => r.squadId === sqRow.id) ?? spRows[0];
+    expect(mySp.instanceAttributes?.power).toBe(sel.newValue);
     expect(Array.isArray(mySp.trainingHistory)).toBe(true);
     expect(mySp.trainingHistory.length).toBeGreaterThanOrEqual(1);
     expect(mySp.trainingHistory[0].outcome).toBe(sel.outcome);

@@ -175,6 +175,15 @@ ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS workload INTEGER NOT NULL DEF
 ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS recent_performances JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS training_history JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS training_focus JSONB;
+ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS league_id TEXT REFERENCES leagues(id) ON DELETE CASCADE;
+ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS season_name TEXT NOT NULL DEFAULT 'Season 1';
+ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS current_ovr INTEGER;
+ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS batting_rating INTEGER;
+ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS bowling_rating INTEGER;
+ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS fielding_rating INTEGER;
+ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS morale INTEGER NOT NULL DEFAULT 75;
+ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS instance_attributes JSONB;
+CREATE INDEX IF NOT EXISTS idx_squad_players_league_player ON squad_players(league_id, player_id);
 
 CREATE TABLE IF NOT EXISTS fixtures (
   id TEXT PRIMARY KEY,
@@ -460,11 +469,30 @@ CREATE TABLE IF NOT EXISTS auction_imports (
   confirmed_at TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS pending_auction_imports (
+  id TEXT PRIMARY KEY,
+  pending_token TEXT NOT NULL UNIQUE,
+  auction_room_id TEXT NOT NULL UNIQUE,
+  auction_type TEXT NOT NULL DEFAULT 'normal',
+  auction_mode TEXT NOT NULL DEFAULT 'multiplayer',
+  host_auction_user_id TEXT NOT NULL,
+  raw_payload JSONB NOT NULL,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  created_league_id TEXT REFERENCES leagues(id) ON DELETE SET NULL,
+  created_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  expires_at TIMESTAMP NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS auction_game_integrations (
   id TEXT PRIMARY KEY,
   auction_room_id TEXT NOT NULL UNIQUE,
   auction_result_id TEXT NOT NULL,
   cricket_league_id TEXT NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
+  auction_type TEXT NOT NULL DEFAULT 'normal',
+  auction_mode TEXT NOT NULL DEFAULT 'multiplayer',
+  league_name TEXT,
   host_auction_user_id TEXT NOT NULL,
   host_cricket_user_id TEXT REFERENCES users(id),
   import_status TEXT NOT NULL DEFAULT 'COMPLETED',
@@ -474,6 +502,9 @@ CREATE TABLE IF NOT EXISTS auction_game_integrations (
   created_at TIMESTAMP NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
+ALTER TABLE auction_game_integrations ADD COLUMN IF NOT EXISTS auction_type TEXT NOT NULL DEFAULT 'normal';
+ALTER TABLE auction_game_integrations ADD COLUMN IF NOT EXISTS auction_mode TEXT NOT NULL DEFAULT 'multiplayer';
+ALTER TABLE auction_game_integrations ADD COLUMN IF NOT EXISTS league_name TEXT;
 
 CREATE TABLE IF NOT EXISTS auction_participant_mappings (
   id TEXT PRIMARY KEY,
@@ -516,8 +547,86 @@ CREATE TABLE IF NOT EXISTS app_assets (
   byte_size INTEGER NOT NULL,
   updated_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS player_training_logs (
+  id TEXT PRIMARY KEY,
+  training_session_id TEXT NOT NULL REFERENCES training_sessions(id) ON DELETE CASCADE,
+  player_instance_id TEXT NOT NULL REFERENCES squad_players(id) ON DELETE CASCADE,
+  league_id TEXT NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
+  season_name TEXT NOT NULL DEFAULT 'Season 1',
+  franchise_id TEXT NOT NULL REFERENCES franchises(id),
+  player_id TEXT NOT NULL REFERENCES players(id),
+  training_type TEXT NOT NULL,
+  programme TEXT NOT NULL,
+  attributes_affected JSONB NOT NULL,
+  previous_values JSONB NOT NULL,
+  new_values JSONB NOT NULL,
+  training_outcome TEXT NOT NULL,
+  success BOOLEAN NOT NULL,
+  progression_amount INTEGER NOT NULL,
+  training_date TIMESTAMP NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_ptl_league_player ON player_training_logs(league_id, player_id);
+CREATE INDEX IF NOT EXISTS idx_ptl_instance ON player_training_logs(player_instance_id);
+`;
+
+const MIGRATION_BACKFILL_SQL = `
+UPDATE squad_players sp
+SET
+  league_id = s.league_id,
+  season_name = COALESCE(l.season_name, 'Season 1')
+FROM squads s
+JOIN leagues l ON l.id = s.league_id
+WHERE sp.squad_id = s.id
+  AND (sp.league_id IS NULL OR sp.league_id <> s.league_id);
+
+UPDATE squad_players sp
+SET
+  current_ovr = COALESCE(sp.current_ovr, p.overall_rating),
+  batting_rating = COALESCE(sp.batting_rating, p.batting_rating),
+  bowling_rating = COALESCE(sp.bowling_rating, p.bowling_rating),
+  fielding_rating = COALESCE(sp.fielding_rating, p.fielding_rating)
+FROM players p
+WHERE sp.player_id = p.id
+  AND (sp.current_ovr IS NULL OR sp.batting_rating IS NULL OR sp.bowling_rating IS NULL OR sp.fielding_rating IS NULL);
+
+UPDATE squad_players sp
+SET instance_attributes = jsonb_build_object(
+  'battingTechnique', pa.batting_technique,
+  'power', pa.power,
+  'timing', pa.timing,
+  'againstPace', pa.against_pace,
+  'againstSpin', pa.against_spin,
+  'runningBetweenWickets', pa.running_between_wickets,
+  'boundaryAbility', pa.boundary_ability,
+  'finishingAbility', pa.finishing_ability,
+  'composure', pa.composure,
+  'pace', pa.pace,
+  'swing', pa.swing,
+  'seam', pa.seam,
+  'spin', pa.spin,
+  'control', pa.control,
+  'accuracy', pa.accuracy,
+  'variations', pa.variations,
+  'yorkerSkill', pa.yorker_skill,
+  'slowerBallSkill', pa.slower_ball_skill,
+  'deathOverSkill', pa.death_over_skill,
+  'catching', pa.catching,
+  'groundFielding', pa.ground_fielding,
+  'throwing', pa.throwing,
+  'reflexes', pa.reflexes,
+  'fitness', COALESCE(sp.fitness, pa.fitness),
+  'stamina', pa.stamina,
+  'confidence', COALESCE(sp.confidence, pa.confidence),
+  'form', COALESCE(sp.form, pa.form),
+  'pressureHandling', pa.pressure_handling
+)
+FROM player_attributes pa
+WHERE sp.player_id = pa.player_id
+  AND sp.instance_attributes IS NULL;
 `;
 
 export async function initializeDatabase(): Promise<void> {
   await execRawSql(SCHEMA_SQL);
+  await execRawSql(MIGRATION_BACKFILL_SQL);
 }

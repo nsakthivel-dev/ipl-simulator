@@ -8,6 +8,7 @@ import { FRANCHISE_BY_ID } from '@shared/franchises';
 
 export function DashboardPage() {
   const [leagues, setLeagues] = useState<any[]>([]);
+  const [accountSummary, setAccountSummary] = useState<any | null>(null);
   const [activeOverview, setActiveOverview] = useState<any | null>(null);
   const [activeMatch, setActiveMatch] = useState<any | null>(null);
   const [squadData, setSquadData] = useState<any | null>(null);
@@ -19,9 +20,13 @@ export function DashboardPage() {
     let mounted = true;
     (async () => {
       try {
-        const res = await apiFetch<{ leagues: any[] }>('/api/leagues');
+        const [res, dashRes] = await Promise.all([
+          apiFetch<{ leagues: any[] }>('/api/leagues'),
+          apiFetch<any>('/api/leagues/dashboard').catch(() => null),
+        ]);
         if (!mounted) return;
         setLeagues(res.leagues);
+        setAccountSummary(dashRes);
         const primary = res.leagues[0];
         if (primary) {
           const [ov, sq, st, activeRes] = await Promise.all([
@@ -155,6 +160,49 @@ export function DashboardPage() {
             </div>
           </div>
         </div>
+
+        {/* Account-Wide Career Summary */}
+        {accountSummary && (
+          <div className="bg-[#111622] border border-slate-800 rounded-xl p-4">
+            <div className="text-xs font-semibold uppercase tracking-wider text-amber-400 mb-3">
+              Account Career Overview (All Leagues &amp; Seasons)
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+              <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-3">
+                <div className="text-slate-400">Leagues / Seasons</div>
+                <div className="text-lg font-extrabold text-white mt-0.5">
+                  {accountSummary.totalLeaguesParticipated} / {accountSummary.totalSeasonsCompleted}
+                </div>
+              </div>
+              <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-3">
+                <div className="text-slate-400">Matches (W-L)</div>
+                <div className="text-lg font-extrabold text-white mt-0.5">
+                  {accountSummary.totalMatchesPlayed} ({accountSummary.totalWins}-{accountSummary.totalLosses})
+                </div>
+              </div>
+              <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-3">
+                <div className="text-slate-400">Win Rate</div>
+                <div className="text-lg font-extrabold text-emerald-400 mt-0.5">{accountSummary.winPercentage}%</div>
+              </div>
+              <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-3">
+                <div className="text-slate-400">Trophies</div>
+                <div className="text-lg font-extrabold text-amber-400 mt-0.5">{accountSummary.totalTrophies}</div>
+              </div>
+              <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-3">
+                <div className="text-slate-400">Career Batting</div>
+                <div className="text-lg font-extrabold text-sky-400 mt-0.5">
+                  {accountSummary.careerBatting?.runs ?? 0}R
+                </div>
+              </div>
+              <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-3">
+                <div className="text-slate-400">Career Bowling / Dev</div>
+                <div className="text-lg font-extrabold text-purple-400 mt-0.5">
+                  {accountSummary.careerBowling?.wickets ?? 0}W • +{accountSummary.playerDevelopment?.totalAttributeProgression ?? 0}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Key Metrics */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">

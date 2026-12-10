@@ -7,6 +7,7 @@ import { DashboardPage } from './pages/DashboardPage';
 import { CreateCareerPage } from './pages/CreateCareerPage';
 import { MultiplayerLobbyPage } from './pages/MultiplayerLobbyPage';
 import { AuctionJoinPage } from './pages/AuctionJoinPage';
+import { AuctionImportPage } from './pages/AuctionImportPage';
 import { FranchiseSelectPage, MyFranchisePage } from './pages/FranchisePages';
 import { SquadPage, PlayerProfilePage, PlayingXIPage } from './pages/SquadPages';
 import { MatchPrepPage } from './pages/MatchPrepPage';
@@ -53,7 +54,8 @@ export function App() {
           <Route path="/career/new" element={<RequireAuth><CreateCareerPage /></RequireAuth>} />
           <Route path="/multiplayer" element={<RequireAuth><MultiplayerLobbyPage /></RequireAuth>} />
           <Route path="/join/:inviteToken" element={<RequireAuth><MultiplayerLobbyPage /></RequireAuth>} />
-          <Route path="/auction-join/:inviteToken" element={<AuctionJoinPage />} />
+          <Route path="/auction-import/:pendingToken" element={<RequireAuth><AuctionImportPage /></RequireAuth>} />
+          <Route path="/auction-join/:inviteToken" element={<RequireAuth><AuctionJoinPage /></RequireAuth>} />
 
           <Route path="/league/:leagueId/franchise" element={<RequireAuth><MyFranchisePage /></RequireAuth>} />
           <Route path="/league/:leagueId/squad" element={<RequireAuth><SquadPage /></RequireAuth>} />

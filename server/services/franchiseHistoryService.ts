@@ -4,6 +4,7 @@ import {
   auctionGameIntegrations,
   auctionSquadImports,
   fixtures,
+  leagueParticipants,
   leagues,
   matches,
   players,
@@ -23,10 +24,23 @@ export async function getFranchiseHallOfFame(params: {
   franchiseId: string;
   scope?: HallOfFameScope;
   seasonLeagueId?: string;
+  userId?: string;
 }) {
   const db = await getDb();
   const scope: HallOfFameScope = params.scope === 'current_season' ? 'current_season' : 'all_time';
   const targetLeagueId = params.seasonLeagueId || (scope === 'current_season' ? params.leagueId : null);
+
+  let allowedLeagueIds: string[] | null = null;
+  if (params.userId) {
+    const userParts = await db
+      .select({ leagueId: leagueParticipants.leagueId })
+      .from(leagueParticipants)
+      .where(eq(leagueParticipants.userId, params.userId));
+    allowedLeagueIds = Array.from(new Set(userParts.map((p) => p.leagueId)));
+    if (targetLeagueId && !allowedLeagueIds.includes(targetLeagueId)) {
+      allowedLeagueIds = [];
+    }
+  }
 
   // 1. Current league standing & available seasons
   const [leagueRow] = await db.select().from(leagues).where(eq(leagues.id, params.leagueId));
@@ -69,6 +83,13 @@ export async function getFranchiseHallOfFame(params: {
             eq(auctionSquadImports.franchiseId, params.franchiseId),
             eq(leagues.id, targetLeagueId)
           )
+        : allowedLeagueIds && allowedLeagueIds.length > 0
+        ? and(
+            eq(auctionSquadImports.franchiseId, params.franchiseId),
+            inArray(leagues.id, allowedLeagueIds)
+          )
+        : allowedLeagueIds
+        ? and(eq(auctionSquadImports.franchiseId, params.franchiseId), eq(leagues.id, '__none__'))
         : eq(auctionSquadImports.franchiseId, params.franchiseId)
     );
 
@@ -130,6 +151,13 @@ export async function getFranchiseHallOfFame(params: {
             eq(playerSeasonStats.franchiseId, params.franchiseId),
             eq(playerSeasonStats.leagueId, targetLeagueId)
           )
+        : allowedLeagueIds && allowedLeagueIds.length > 0
+        ? and(
+            eq(playerSeasonStats.franchiseId, params.franchiseId),
+            inArray(playerSeasonStats.leagueId, allowedLeagueIds)
+          )
+        : allowedLeagueIds
+        ? and(eq(playerSeasonStats.franchiseId, params.franchiseId), eq(playerSeasonStats.leagueId, '__none__'))
         : eq(playerSeasonStats.franchiseId, params.franchiseId)
     );
 
@@ -400,7 +428,13 @@ export async function getFranchiseHallOfFame(params: {
     .select({ pt: pointsTables, lg: leagues })
     .from(pointsTables)
     .innerJoin(leagues, eq(pointsTables.leagueId, leagues.id))
-    .where(eq(pointsTables.franchiseId, params.franchiseId));
+    .where(
+      allowedLeagueIds && allowedLeagueIds.length > 0
+        ? and(eq(pointsTables.franchiseId, params.franchiseId), inArray(pointsTables.leagueId, allowedLeagueIds))
+        : allowedLeagueIds
+        ? and(eq(pointsTables.franchiseId, params.franchiseId), eq(pointsTables.leagueId, '__none__'))
+        : eq(pointsTables.franchiseId, params.franchiseId)
+    );
 
   const leagueIdsForTeam = allTeamPoints.map((r) => r.lg.id);
   const seasonHistRows =

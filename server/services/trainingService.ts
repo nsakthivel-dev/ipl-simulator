@@ -7,10 +7,34 @@ import {
   players,
   playerAttributes,
   trainingSessions,
+  playerTrainingLogs,
+  leagues,
   matchConditions,
   leagueParticipants,
   fixtures,
 } from '../db/schema.js';
+
+function resolveInstanceAttrMap(
+  sp: { instanceAttributes?: Record<string, number> | null },
+  attr: Record<string, unknown> | null | undefined
+): Record<string, number> {
+  const base: Record<string, number> = {};
+  if (attr) {
+    for (const [k, v] of Object.entries(attr)) {
+      if (k !== 'playerId' && typeof v === 'number') {
+        base[k] = v;
+      }
+    }
+  }
+  if (sp.instanceAttributes) {
+    for (const [k, v] of Object.entries(sp.instanceAttributes)) {
+      if (typeof v === 'number') {
+        base[k] = v;
+      }
+    }
+  }
+  return base;
+}
 import {
   ALL_TRAINING_PROGRAMMES,
   BATTING_PROGRAMMES,
@@ -222,7 +246,8 @@ export async function confirmHumanTrainingSession(params: {
       const intensity: TrainingIntensity = sel.intensity ?? 'standard';
       const progDef = ALL_TRAINING_PROGRAMMES.find((p) => p.id === sel.programme && p.category === sel.category);
       if (!progDef) throw new Error(`Invalid training programme ${sel.programme}`);
-      const currentSkill = Number((row.attr as Record<string, unknown> | null)?.[progDef.bonusSkill] ?? 70);
+      const instAttrs = resolveInstanceAttrMap(row.sp, row.attr as Record<string, unknown> | null);
+      const currentSkill = Number(instAttrs[progDef.bonusSkill] ?? 70);
       const preview = computeTrainingOutcome({
         playerId: row.p.id,
         externalPlayerId: row.p.externalPlayerId,
@@ -330,16 +355,19 @@ export async function commitPendingHumanTrainingSessions(
         .leftJoin(playerAttributes, eq(playerAttributes.playerId, players.id))
         .where(eq(squadPlayers.squadId, sq.id));
 
+      const [leagueRow] = await tx.select({ seasonName: leagues.seasonName }).from(leagues).where(eq(leagues.id, leagueId));
+      const seasonName = leagueRow?.seasonName ?? 'Season 1';
+
       const selectionMap = new Map(fresh.selections.map((s) => [s.playerId, s]));
       const finalSelections: typeof fresh.selections = [];
 
-      const sessionId = `trn_${crypto.randomUUID()}`;
     for (const { sp, p, attr } of rows) {
         const sel = selectionMap.get(p.id);
         if (sel) {
           const progDef = ALL_TRAINING_PROGRAMMES.find((pr) => pr.id === sel.programme && pr.category === sel.category);
           const bonusSkillKey = progDef?.bonusSkill ?? sel.bonusSkill ?? 'battingTechnique';
-          const currentSkill = Number((attr as Record<string, unknown> | null)?.[bonusSkillKey] ?? 70);
+          const instAttrs = resolveInstanceAttrMap(sp, attr as Record<string, unknown> | null);
+          const currentSkill = Number(instAttrs[bonusSkillKey] ?? 70);
           const outcome = rollRealisticTrainingOutcome({
             playerId: p.id,
             externalPlayerId: p.externalPlayerId,
@@ -354,12 +382,11 @@ export async function commitPendingHumanTrainingSessions(
             randomFn: () => crypto.randomInt(0, 10000) / 10000,
           });
 
-          if (attr && outcome.delta !== 0) {
-            await tx
-              .update(playerAttributes)
-              .set({ [outcome.programme.bonusSkill]: outcome.newValue } as any)
-              .where(eq(playerAttributes.playerId, p.id));
-          }
+          const nextInstanceAttrs: Record<string, number> = {
+            ...instAttrs,
+            [outcome.programme.bonusSkill]: outcome.newValue,
+            fitness: outcome.newFitness,
+          };
 
           const historyEntry: TrainingHistoryEntry = {
             sessionId: fresh.id,
@@ -383,6 +410,9 @@ export async function commitPendingHumanTrainingSessions(
           await tx
             .update(squadPlayers)
             .set({
+              leagueId,
+              seasonName,
+              instanceAttributes: nextInstanceAttrs,
               workload: outcome.newWorkload,
               fitness: outcome.newFitness,
               trainingHistory: nextHistory,
@@ -396,6 +426,24 @@ export async function commitPendingHumanTrainingSessions(
               },
             })
             .where(eq(squadPlayers.id, sp.id));
+
+          await tx.insert(playerTrainingLogs).values({
+            id: `ptl_${crypto.randomUUID()}`,
+            trainingSessionId: fresh.id,
+            playerInstanceId: sp.id,
+            leagueId,
+            seasonName,
+            franchiseId: sess.franchiseId,
+            playerId: p.id,
+            trainingType: sel.category,
+            programme: outcome.programme.id,
+            attributesAffected: [outcome.programme.bonusSkill],
+            previousValues: { [outcome.programme.bonusSkill]: outcome.previousValue, fitness: sp.fitness },
+            newValues: { [outcome.programme.bonusSkill]: outcome.newValue, fitness: outcome.newFitness },
+            trainingOutcome: outcome.outcome,
+            success: outcome.delta > 0,
+            progressionAmount: outcome.delta,
+          });
 
           finalSelections.push({
             playerId: p.id,
@@ -517,13 +565,18 @@ export async function applyTrainingSession(params: {
       message?: string;
     }> = [];
 
+    const [leagueRow] = await tx.select({ seasonName: leagues.seasonName }).from(leagues).where(eq(leagues.id, params.leagueId));
+    const seasonName = leagueRow?.seasonName ?? 'Season 1';
+
     const sessionId = `trn_${crypto.randomUUID()}`;
+    const pendingLogs: Array<typeof playerTrainingLogs.$inferInsert> = [];
     for (const { sp, p, attr } of rows) {
       const sel = selectionMap.get(p.id);
       if (sel) {
         const progDef = ALL_TRAINING_PROGRAMMES.find((pr) => pr.id === sel.programme && pr.category === sel.category);
         if (!progDef) throw new Error(`Invalid training programme ${sel.programme}`);
-        const currentSkill = Number((attr as Record<string, unknown> | null)?.[progDef.bonusSkill] ?? 70);
+        const instAttrs = resolveInstanceAttrMap(sp, attr as Record<string, unknown> | null);
+        const currentSkill = Number(instAttrs[progDef.bonusSkill] ?? 70);
         const outcome = rollRealisticTrainingOutcome({
           playerId: p.id,
           externalPlayerId: p.externalPlayerId,
@@ -538,12 +591,11 @@ export async function applyTrainingSession(params: {
           randomFn: () => crypto.randomInt(0, 10000) / 10000,
         });
 
-        if (attr && outcome.delta !== 0) {
-          await tx
-            .update(playerAttributes)
-            .set({ [outcome.programme.bonusSkill]: outcome.newValue } as any)
-            .where(eq(playerAttributes.playerId, p.id));
-        }
+        const nextInstanceAttrs: Record<string, number> = {
+          ...instAttrs,
+          [outcome.programme.bonusSkill]: outcome.newValue,
+          fitness: outcome.newFitness,
+        };
 
         const historyEntry: TrainingHistoryEntry = {
           sessionId,
@@ -567,6 +619,9 @@ export async function applyTrainingSession(params: {
         await tx
           .update(squadPlayers)
           .set({
+            leagueId: params.leagueId,
+            seasonName,
+            instanceAttributes: nextInstanceAttrs,
             workload: outcome.newWorkload,
             fitness: outcome.newFitness,
             trainingHistory: nextHistory,
@@ -580,6 +635,24 @@ export async function applyTrainingSession(params: {
             },
           })
           .where(eq(squadPlayers.id, sp.id));
+
+        pendingLogs.push({
+          id: `ptl_${crypto.randomUUID()}`,
+          trainingSessionId: sessionId,
+          playerInstanceId: sp.id,
+          leagueId: params.leagueId,
+          seasonName,
+          franchiseId: params.franchiseId,
+          playerId: p.id,
+          trainingType: sel.category,
+          programme: outcome.programme.id,
+          attributesAffected: [outcome.programme.bonusSkill],
+          previousValues: { [outcome.programme.bonusSkill]: outcome.previousValue, fitness: sp.fitness },
+          newValues: { [outcome.programme.bonusSkill]: outcome.newValue, fitness: outcome.newFitness },
+          trainingOutcome: outcome.outcome,
+          success: outcome.delta > 0,
+          progressionAmount: outcome.delta,
+        });
 
         recordedSelections.push({
           playerId: p.id,
@@ -629,6 +702,10 @@ export async function applyTrainingSession(params: {
         completedAt: new Date(),
       })
       .returning();
+
+    if (pendingLogs.length > 0) {
+      await tx.insert(playerTrainingLogs).values(pendingLogs);
+    }
 
     return { ok: true, idempotent: false, session: inserted };
   });

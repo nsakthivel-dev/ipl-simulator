@@ -202,11 +202,25 @@ export async function confirmAuctionImport(auctionId: string, targetLeagueId: st
         byExtId.set(pl.externalPlayerId, master);
       }
 
+      const [masterAttr] = await db
+        .select()
+        .from(playerAttributes)
+        .where(eq(playerAttributes.playerId, master.id));
+      const { playerId: _omit, ...attrSnapshot } = (masterAttr || {}) as unknown as Record<string, number> & { playerId?: string };
+
       await db.insert(squadPlayers).values({
         id: `sp_${crypto.randomUUID()}`,
         squadId: targetSquad.id,
+        leagueId: targetLeagueId,
+        seasonName: payload.seasonName,
         playerId: master.id,
         purchasePrice: pl.purchasePrice,
+        currentOvr: master.overallRating,
+        battingRating: master.battingRating,
+        bowlingRating: master.bowlingRating,
+        fieldingRating: master.fieldingRating,
+        morale: 75,
+        instanceAttributes: Object.keys(attrSnapshot).length > 0 ? attrSnapshot : null,
         inPlayingXI: idx < 11,
         battingOrder: idx < 11 ? idx + 1 : 99,
         fitness: 94,

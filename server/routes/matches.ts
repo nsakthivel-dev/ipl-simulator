@@ -185,6 +185,8 @@ matchesRouter.get('/:fixtureId', requireAuth, async (req, res) => {
           form: squadPlayers.form,
           formTrend: squadPlayers.formTrend,
           recentPerformances: squadPlayers.recentPerformances,
+          currentOvr: squadPlayers.currentOvr,
+          instanceAttributes: squadPlayers.instanceAttributes,
         })
         .from(squadPlayers)
         .innerJoin(squads, eq(squadPlayers.squadId, squads.id))
@@ -197,14 +199,19 @@ matchesRouter.get('/:fixtureId', requireAuth, async (req, res) => {
         if (pr.portraitUrl) playerPortraits[pr.id] = pr.portraitUrl;
         const sp = spByPid.get(pr.id);
         const attr = attrByPid.get(pr.id);
+        const mergedAttrs = sp?.instanceAttributes
+          ? { ...(attr ? (attr as unknown as Record<string, number>) : {}), ...sp.instanceAttributes }
+          : attr
+          ? (attr as unknown as Record<string, number>)
+          : undefined;
         playerLiveMeta[pr.id] = {
           id: pr.id,
           externalPlayerId: pr.externalPlayerId,
           name: pr.name,
           role: pr.role,
-          ovr: pr.overallRating,
+          ovr: sp?.currentOvr ?? pr.overallRating,
           bowlingStyle: pr.bowlingStyle,
-          attributes: attr ? (attr as unknown as Record<string, number>) : undefined,
+          attributes: mergedAttrs,
           portraitUrl: pr.portraitUrl,
           form: sp?.form ?? 70,
           formTrend: (sp?.formTrend as 'rising' | 'stable' | 'declining') ?? 'stable',

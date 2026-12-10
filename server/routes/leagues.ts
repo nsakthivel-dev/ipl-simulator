@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
-import { eq, and, asc, desc } from 'drizzle-orm';
+import { eq, and, asc, desc, inArray } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
 import {
   leagues,
@@ -41,6 +41,22 @@ import {
 } from '../services/matchService.js';
 import { enrichFixturesWithWaitingInfo } from '../services/fixtureEligibility.js';
 import { getFranchiseHallOfFame } from '../services/franchiseHistoryService.js';
+import { getAccountDashboardSummary } from '../services/dashboardService.js';
+
+async function requireLeagueParticipant(leagueId: string, userId: string) {
+  const db = await getDb();
+  const [part] = await db
+    .select()
+    .from(leagueParticipants)
+    .where(and(eq(leagueParticipants.leagueId, leagueId), eq(leagueParticipants.userId, userId)));
+  if (part) return part;
+
+  const [lg] = await db.select().from(leagues).where(eq(leagues.id, leagueId));
+  if (lg && lg.hostUserId === userId) {
+    return { leagueId, userId, franchiseId: null as string | null };
+  }
+  return null;
+}
 import {
   applyTrainingSession,
   confirmHumanTrainingSession,
@@ -58,6 +74,34 @@ export const leaguesRouter = Router();
 
 leaguesRouter.get('/franchises', (_req, res) => {
   res.json({ franchises: FRANCHISES });
+});
+
+leaguesRouter.get('/dashboard', requireAuth, async (req, res) => {
+  try {
+    const summary = await getAccountDashboardSummary(req.user!.id);
+    res.json(summary);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to load account dashboard' });
+  }
+});
+
+leaguesRouter.get('/history/all', requireAuth, async (req, res) => {
+  const db = await getDb();
+  const myParts = await db
+    .select({ leagueId: leagueParticipants.leagueId })
+    .from(leagueParticipants)
+    .where(eq(leagueParticipants.userId, req.user!.id));
+  const myLeagueIds = Array.from(new Set(myParts.map((p) => p.leagueId)));
+  if (myLeagueIds.length === 0) {
+    res.json({ history: [] });
+    return;
+  }
+  const rows = await db
+    .select()
+    .from(seasonHistory)
+    .where(inArray(seasonHistory.leagueId, myLeagueIds))
+    .orderBy(desc(seasonHistory.completedAt));
+  res.json({ history: rows });
 });
 
 leaguesRouter.get('/', requireAuth, async (req, res) => {
@@ -172,6 +216,11 @@ leaguesRouter.get('/:leagueId', requireAuth, async (req, res) => {
     .select()
     .from(leagueParticipants)
     .where(eq(leagueParticipants.leagueId, league.id));
+  const myPart = participants.find((p) => p.userId === req.user!.id);
+  if (!myPart && league.hostUserId !== req.user!.id) {
+    res.status(403).json({ error: 'Not authorized to access this league' });
+    return;
+  }
   const invs = await db
     .select()
     .from(leagueInvitations)
@@ -184,14 +233,13 @@ leaguesRouter.get('/:leagueId', requireAuth, async (req, res) => {
 
   const allFx = await enrichFixturesWithWaitingInfo(league.id);
 
-  const myPart = participants.find((p) => p.userId === req.user!.id);
-
   // Check if this league was imported from an Auction
   const integRows = await db
     .select()
     .from(auctionGameIntegrations)
     .where(eq(auctionGameIntegrations.cricketLeagueId, league.id));
   const auctionIntegration = integRows[0] || null;
+  const isHost = league.hostUserId === req.user!.id;
   let pendingAuctionParticipants: Array<{
     id: string;
     displayName: string;
@@ -199,13 +247,37 @@ leaguesRouter.get('/:leagueId', requireAuth, async (req, res) => {
     isHost: boolean;
     invitationStatus: string;
   }> = [];
+  let auctionInvitations: Array<{
+    id: string;
+    displayName: string;
+    franchiseId: string;
+    isHost: boolean;
+    invitationStatus: string;
+    squadCount: number;
+    isOnline: boolean;
+    inviteToken?: string;
+    expiresAt: Date;
+  }> = [];
+
   if (auctionIntegration) {
     const mappings = await db
       .select()
       .from(auctionParticipantMappings)
       .where(eq(auctionParticipantMappings.integrationId, auctionIntegration.id));
+    const leagueSquads = await db.select().from(squads).where(eq(squads.leagueId, league.id));
+    const sqIdByFr = new Map(leagueSquads.map((s) => [s.franchiseId, s.id]));
+    const spAll = await db
+      .select({ squadId: squadPlayers.squadId })
+      .from(squadPlayers)
+      .where(eq(squadPlayers.leagueId, league.id));
+    const countBySq = new Map<string, number>();
+    for (const r of spAll) {
+      countBySq.set(r.squadId, (countBySq.get(r.squadId) || 0) + 1);
+    }
+    const partByFr = new Map(participants.map((p) => [p.franchiseId, p]));
+
     pendingAuctionParticipants = mappings
-      .filter((m) => m.invitationStatus !== 'JOINED')
+      .filter((m) => m.invitationStatus !== 'JOINED' && m.invitationStatus !== 'ACCEPTED')
       .map((m) => ({
         id: m.id,
         displayName: m.displayName,
@@ -213,16 +285,40 @@ leaguesRouter.get('/:leagueId', requireAuth, async (req, res) => {
         isHost: m.isHost,
         invitationStatus: m.invitationStatus,
       }));
+
+    auctionInvitations = mappings.map((m) => {
+      const sqId = sqIdByFr.get(m.franchiseId);
+      const normalizedStatus =
+        m.invitationStatus === 'JOINED'
+          ? 'ACCEPTED'
+          : m.expiresAt < new Date() && m.invitationStatus === 'PENDING'
+          ? 'EXPIRED'
+          : m.invitationStatus;
+      return {
+        id: m.id,
+        displayName: m.displayName,
+        franchiseId: m.franchiseId,
+        isHost: m.isHost,
+        invitationStatus: normalizedStatus,
+        squadCount: sqId ? countBySq.get(sqId) || 0 : 0,
+        isOnline: Boolean(partByFr.get(m.franchiseId)?.isConnected),
+        inviteToken: isHost ? m.inviteToken : undefined,
+        expiresAt: m.expiresAt,
+      };
+    });
   }
 
   res.json({
     league,
     participants,
     pendingAuctionParticipants,
+    auctionInvitations,
     auctionIntegration: auctionIntegration
       ? {
           id: auctionIntegration.id,
           auctionRoomId: auctionIntegration.auctionRoomId,
+          auctionType: auctionIntegration.auctionType,
+          auctionMode: auctionIntegration.auctionMode,
           importStatus: auctionIntegration.importStatus,
           missingPlayerReport: auctionIntegration.missingPlayerReport,
         }
@@ -231,12 +327,17 @@ leaguesRouter.get('/:leagueId', requireAuth, async (req, res) => {
     standings,
     fixtures: allFx,
     myFranchiseId: myPart?.franchiseId ?? null,
-    isHost: league.hostUserId === req.user!.id,
+    isHost,
   });
 });
 
 leaguesRouter.get('/:leagueId/squads', requireAuth, async (req, res) => {
   const leagueId = String(req.params.leagueId);
+  const access = await requireLeagueParticipant(leagueId, req.user!.id);
+  if (!access) {
+    res.status(403).json({ error: 'Not authorized to access this league' });
+    return;
+  }
   const allSquads = [];
   for (const f of FRANCHISES) {
     try {
@@ -294,8 +395,14 @@ leaguesRouter.post('/:leagueId/invite', requireAuth, async (req, res) => {
 });
 
 leaguesRouter.get('/:leagueId/squad/:franchiseId', requireAuth, async (req, res) => {
+  const leagueId = String(req.params.leagueId);
+  const access = await requireLeagueParticipant(leagueId, req.user!.id);
+  if (!access) {
+    res.status(403).json({ error: 'Not authorized to access this league' });
+    return;
+  }
   try {
-    const data = await getSquadPlayersForFranchise(String(req.params.leagueId), String(req.params.franchiseId));
+    const data = await getSquadPlayersForFranchise(leagueId, String(req.params.franchiseId));
     res.json({
       franchise: FRANCHISE_BY_ID[String(req.params.franchiseId)],
       ...data,
@@ -306,6 +413,12 @@ leaguesRouter.get('/:leagueId/squad/:franchiseId', requireAuth, async (req, res)
 });
 
 leaguesRouter.get('/:leagueId/franchise/:franchiseId/hall-of-fame', requireAuth, async (req, res) => {
+  const leagueId = String(req.params.leagueId);
+  const access = await requireLeagueParticipant(leagueId, req.user!.id);
+  if (!access) {
+    res.status(403).json({ error: 'Not authorized to access this league' });
+    return;
+  }
   try {
     const scope = req.query.scope === 'current_season' ? 'current_season' : 'all_time';
     const seasonLeagueId =
@@ -313,10 +426,11 @@ leaguesRouter.get('/:leagueId/franchise/:franchiseId/hall-of-fame', requireAuth,
         ? req.query.seasonLeagueId
         : undefined;
     const hof = await getFranchiseHallOfFame({
-      leagueId: String(req.params.leagueId),
+      leagueId,
       franchiseId: String(req.params.franchiseId),
       scope,
       seasonLeagueId,
+      userId: req.user!.id,
     });
     res.json(hof);
   } catch (err: any) {
@@ -692,6 +806,12 @@ leaguesRouter.post('/:leagueId/fixtures/:fixtureId/simulate', requireAuth, async
 });
 
 leaguesRouter.get('/:leagueId/stats', requireAuth, async (req, res) => {
+  const leagueId = String(req.params.leagueId);
+  const access = await requireLeagueParticipant(leagueId, req.user!.id);
+  if (!access) {
+    res.status(403).json({ error: 'Not authorized to access this league' });
+    return;
+  }
   const db = await getDb();
   const rows = await db
     .select({
@@ -700,23 +820,17 @@ leaguesRouter.get('/:leagueId/stats', requireAuth, async (req, res) => {
     })
     .from(playerSeasonStats)
     .innerJoin(players, eq(playerSeasonStats.playerId, players.id))
-    .where(eq(playerSeasonStats.leagueId, String(req.params.leagueId)));
+    .where(eq(playerSeasonStats.leagueId, leagueId));
 
-  const awRows = await db.select().from(awards).where(eq(awards.leagueId, String(req.params.leagueId)));
+  const awRows = await db.select().from(awards).where(eq(awards.leagueId, leagueId));
   const histRows = await db
     .select()
     .from(seasonHistory)
-    .where(eq(seasonHistory.leagueId, String(req.params.leagueId)));
+    .where(eq(seasonHistory.leagueId, leagueId));
 
   res.json({
     playerStats: rows.map((r) => ({ ...r.stat, player: r.player })),
     awards: awRows,
     seasonHistory: histRows[0] || null,
   });
-});
-
-leaguesRouter.get('/history/all', requireAuth, async (_req, res) => {
-  const db = await getDb();
-  const rows = await db.select().from(seasonHistory).orderBy(desc(seasonHistory.completedAt));
-  res.json({ history: rows });
 });

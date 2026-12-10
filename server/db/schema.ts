@@ -204,8 +204,16 @@ export const squadPlayers = pgTable(
   {
     id: text('id').primaryKey(),
     squadId: text('squad_id').notNull().references(() => squads.id, { onDelete: 'cascade' }),
+    leagueId: text('league_id').references(() => leagues.id, { onDelete: 'cascade' }),
+    seasonName: text('season_name').notNull().default('Season 1'),
     playerId: text('player_id').notNull().references(() => players.id),
     purchasePrice: integer('purchase_price').notNull().default(200),
+    currentOvr: integer('current_ovr'),
+    battingRating: integer('batting_rating'),
+    bowlingRating: integer('bowling_rating'),
+    fieldingRating: integer('fielding_rating'),
+    morale: integer('morale').notNull().default(75),
+    instanceAttributes: jsonb('instance_attributes').$type<Record<string, number>>(),
     inPlayingXI: boolean('in_playing_xi').notNull().default(false),
     battingOrder: integer('batting_order').notNull().default(99),
     bowlingPriority: integer('bowling_priority').notNull().default(99),
@@ -229,7 +237,10 @@ export const squadPlayers = pgTable(
     injuredUntilMatch: integer('injured_until_match').notNull().default(0),
     injuryDescription: text('injury_description'),
   },
-  (table) => [uniqueIndex('uq_squad_player').on(table.squadId, table.playerId)]
+  (table) => [
+    uniqueIndex('uq_squad_player').on(table.squadId, table.playerId),
+    index('idx_squad_players_league_player').on(table.leagueId, table.playerId),
+  ]
 );
 
 export const trainingSessions = pgTable(
@@ -270,6 +281,32 @@ export const trainingSessions = pgTable(
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [uniqueIndex('uq_training_session_fixture_franchise').on(table.fixtureId, table.franchiseId)]
+);
+
+export const playerTrainingLogs = pgTable(
+  'player_training_logs',
+  {
+    id: text('id').primaryKey(),
+    trainingSessionId: text('training_session_id').notNull().references(() => trainingSessions.id, { onDelete: 'cascade' }),
+    playerInstanceId: text('player_instance_id').notNull().references(() => squadPlayers.id, { onDelete: 'cascade' }),
+    leagueId: text('league_id').notNull().references(() => leagues.id, { onDelete: 'cascade' }),
+    seasonName: text('season_name').notNull().default('Season 1'),
+    franchiseId: text('franchise_id').notNull().references(() => franchises.id),
+    playerId: text('player_id').notNull().references(() => players.id),
+    trainingType: text('training_type').notNull(), // 'batting' | 'bowling' | 'fitness'
+    programme: text('programme').notNull(),
+    attributesAffected: jsonb('attributes_affected').$type<string[]>().notNull(),
+    previousValues: jsonb('previous_values').$type<Record<string, number>>().notNull(),
+    newValues: jsonb('new_values').$type<Record<string, number>>().notNull(),
+    trainingOutcome: text('training_outcome').notNull(),
+    success: boolean('success').notNull(),
+    progressionAmount: integer('progression_amount').notNull(),
+    trainingDate: timestamp('training_date').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_ptl_league_player').on(table.leagueId, table.playerId),
+    index('idx_ptl_instance').on(table.playerInstanceId),
+  ]
 );
 
 // 6. Fixtures & Match Conditions
@@ -565,11 +602,30 @@ export const auctionImports = pgTable('auction_imports', {
 });
 
 // 10. Auction-to-Cricket-Game Integration Mapping Tables
+export const pendingAuctionImports = pgTable('pending_auction_imports', {
+  id: text('id').primaryKey(),
+  pendingToken: text('pending_token').notNull().unique(),
+  auctionRoomId: text('auction_room_id').notNull().unique(),
+  auctionType: text('auction_type').notNull().default('normal'), // 'normal' | 'mega'
+  auctionMode: text('auction_mode').notNull().default('multiplayer'), // 'solo' | 'multiplayer'
+  hostAuctionUserId: text('host_auction_user_id').notNull(),
+  rawPayload: jsonb('raw_payload').$type<Record<string, unknown>>().notNull(),
+  status: text('status').notNull().default('PENDING'), // 'PENDING' | 'CREATED' | 'EXPIRED'
+  createdLeagueId: text('created_league_id').references(() => leagues.id, { onDelete: 'set null' }),
+  createdByUserId: text('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  expiresAt: timestamp('expires_at').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
 export const auctionGameIntegrations = pgTable('auction_game_integrations', {
   id: text('id').primaryKey(),
   auctionRoomId: text('auction_room_id').notNull().unique(),
   auctionResultId: text('auction_result_id').notNull(),
   cricketLeagueId: text('cricket_league_id').notNull().references(() => leagues.id, { onDelete: 'cascade' }),
+  auctionType: text('auction_type').notNull().default('normal'),
+  auctionMode: text('auction_mode').notNull().default('multiplayer'),
+  leagueName: text('league_name'),
   hostAuctionUserId: text('host_auction_user_id').notNull(),
   hostCricketUserId: text('host_cricket_user_id').references(() => users.id),
   importStatus: text('import_status').notNull().default('COMPLETED'), // 'PENDING' | 'COMPLETED' | 'FAILED'
