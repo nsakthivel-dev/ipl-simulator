@@ -243,11 +243,34 @@ export async function launchLeagueFromAuction(
     };
   }
 
-  // 2. Validate 10 franchises
+  // 2. Validate 10 franchises & no duplicate player assignments or duplicate human ownership
   const franchiseCodeSet = new Set(payload.franchises.map((f) => f.franchiseCode.toUpperCase()));
   for (const f of FRANCHISES) {
     if (!franchiseCodeSet.has(f.code)) {
       throw new Error(`Missing franchise squad in auction export: ${f.code}`);
+    }
+  }
+
+  const seenHumanFranchises = new Set<string>();
+  for (const part of payload.participants) {
+    const code = part.franchiseCode.toUpperCase();
+    if (seenHumanFranchises.has(code)) {
+      throw new Error(`Duplicate human ownership for franchise ${code}`);
+    }
+    seenHumanFranchises.add(code);
+  }
+
+  const globalAssignedPlayerIds = new Map<string, string>();
+  for (const fData of payload.franchises) {
+    const fCode = fData.franchiseCode.toUpperCase();
+    for (const pl of fData.players) {
+      const existingOwner = globalAssignedPlayerIds.get(pl.id);
+      if (existingOwner && existingOwner !== fCode) {
+        throw new Error(
+          `Duplicate player assignment: ${pl.name} (${pl.id}) appears in both ${existingOwner} and ${fCode}`
+        );
+      }
+      globalAssignedPlayerIds.set(pl.id, fCode);
     }
   }
 
@@ -439,7 +462,13 @@ export async function launchLeagueFromAuction(
       const seenPlayerIds = new Set<string>();
 
       for (const pl of fData.players) {
-        let master = byExtId.get(pl.id) || byNormName.get(normalizeName(pl.name));
+        let master = byExtId.get(pl.id);
+        if (!master) {
+          const nameCandidate = byNormName.get(normalizeName(pl.name));
+          if (nameCandidate && (!nameCandidate.externalPlayerId || nameCandidate.externalPlayerId === pl.id)) {
+            master = nameCandidate;
+          }
+        }
         const { portraitUrl, assetVerified } = resolveAuctionPlayerPortrait(pl.photoPath);
         const ovrResolution = resolveAuthoritativeOvr({
           externalPlayerId: pl.id,
@@ -529,7 +558,10 @@ export async function launchLeagueFromAuction(
             resolution: 'Created player record from auction data',
           });
         } else {
-          const patch: Partial<{ portraitUrl: string; overallRating: number }> = {};
+          const patch: Partial<{ portraitUrl: string; overallRating: number; externalPlayerId: string }> = {};
+          if (!master.externalPlayerId) {
+            patch.externalPlayerId = pl.id;
+          }
           if (assetVerified && master.portraitUrl !== portraitUrl) {
             patch.portraitUrl = portraitUrl;
           }
@@ -539,6 +571,9 @@ export async function launchLeagueFromAuction(
           if (Object.keys(patch).length > 0) {
             await tx.update(players).set(patch).where(eq(players.id, master.id));
             master = { ...master, ...patch };
+            if (patch.externalPlayerId) {
+              byExtId.set(patch.externalPlayerId, master);
+            }
           }
         }
 
