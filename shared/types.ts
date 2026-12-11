@@ -245,6 +245,7 @@ export interface TossState {
 export type DismissalType =
   | 'Bowled'
   | 'Caught'
+  | 'Caught & Bowled'
   | 'LBW'
   | 'Run out'
   | 'Stumped'

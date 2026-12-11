@@ -27,6 +27,7 @@ import { evaluatePitchPermission } from '../engine/pitchPermissions.js';
 import { generateIntelligentBowlingPlan } from '../engine/bowlingPlanEngine.js';
 import { DEFAULT_COMPETITION_RULES, type CompetitionRules, type MatchConditions } from '../../shared/types.js';
 import { requireAuth } from '../middleware/auth.js';
+import { getTournamentStatisticsCentre } from '../services/tournamentStatsService.js';
 import {
   createLeague,
   getSquadPlayersForFranchise,
@@ -894,4 +895,19 @@ leaguesRouter.get('/:leagueId/stats', requireAuth, async (req, res) => {
     awards: awRows,
     seasonHistory: histRows[0] || null,
   });
+});
+
+leaguesRouter.get('/:leagueId/tournament-stats', requireAuth, async (req, res) => {
+  const leagueId = String(req.params.leagueId);
+  const access = await requireLeagueParticipant(leagueId, req.user!.id);
+  if (!access) {
+    res.status(403).json({ error: 'Not authorized to access this league' });
+    return;
+  }
+  const centre = await getTournamentStatisticsCentre(leagueId);
+  if (!centre) {
+    res.status(404).json({ error: 'League not found' });
+    return;
+  }
+  res.json(centre);
 });

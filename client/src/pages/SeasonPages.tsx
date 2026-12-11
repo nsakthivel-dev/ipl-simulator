@@ -3,6 +3,7 @@ import { Link, useLocation, useParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import { FastForward, Trophy, Award, Play, ShieldAlert, Cpu, Clock, Lock, CheckCircle2 } from 'lucide-react';
 import { Layout } from '../components/Layout';
+import { TournamentStatsCentre } from '../components/TournamentStatsCentre';
 import { PlayerAvatar, TeamLogo } from '../components/AssetImages';
 import { apiFetch } from '../lib/api';
 import { FRANCHISE_BY_ID } from '@shared/franchises';
@@ -498,7 +499,7 @@ export function TournamentStatsPage() {
 
   useEffect(() => {
     if (!leagueId) return;
-    apiFetch(`/api/leagues/${leagueId}/stats`).then(setData);
+    apiFetch(`/api/leagues/${leagueId}/tournament-stats`).then(setData);
   }, [leagueId]);
 
   if (!data) {
@@ -509,50 +510,9 @@ export function TournamentStatsPage() {
     );
   }
 
-  const orange = [...data.playerStats].sort((a, b) => b.runs - a.runs).slice(0, 5);
-  const purple = [...data.playerStats].sort((a, b) => b.wickets - a.wickets).slice(0, 5);
-  const mvp = [...data.playerStats].sort((a, b) => b.mvpPoints - a.mvpPoints).slice(0, 5);
-
   return (
     <Layout leagueId={leagueId}>
-      <div className="space-y-5">
-        <div className="flex items-center justify-between">
-          <h1 className="text-2xl font-extrabold text-white">Tournament Leaderboards</h1>
-          <Link to={`/league/${leagueId}/player-stats`} className="text-xs font-bold text-sky-400 hover:underline">
-            Full Player Stats Table →
-          </Link>
-        </div>
-
-        <div className="grid md:grid-cols-3 gap-4">
-          {[
-            { title: 'Orange Cap (Runs)', img: '/assets/trophies/orange-cap.svg', list: orange, val: (s: any) => `${s.runs} R` },
-            { title: 'Purple Cap (Wickets)', img: '/assets/trophies/purple-cap.svg', list: purple, val: (s: any) => `${s.wickets} W` },
-            { title: 'MVP Race', img: '/assets/trophies/mvp-award.svg', list: mvp, val: (s: any) => `${s.mvpPoints} pts` },
-          ].map((board) => (
-            <div key={board.title} className="bg-[#111622] border border-slate-800 rounded-xl p-4 space-y-3">
-              <div className="flex items-center gap-3 border-b border-slate-800 pb-3">
-                <img src={board.img} alt="" className="w-10 h-10" />
-                <h2 className="font-bold text-white text-sm">{board.title}</h2>
-              </div>
-              <div className="space-y-2">
-                {board.list.map((s: any, i: number) => (
-                  <div key={s.id} className="flex items-center justify-between text-xs p-2 rounded bg-slate-900/70">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-slate-500 font-bold">{i + 1}.</span>
-                      <PlayerAvatar src={s.player.portraitUrl} playerId={s.player.id} alt={s.player.name} className="w-7 h-7 rounded object-cover" />
-                      <div className="min-w-0">
-                        <div className="font-bold text-white truncate">{s.player.name}</div>
-                        <div className="text-[10px] text-slate-400">{FRANCHISE_BY_ID[s.franchiseId]?.code}</div>
-                      </div>
-                    </div>
-                    <span className="font-black text-amber-400">{board.val(s)}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
+      <TournamentStatsCentre leagueId={leagueId!} data={data} />
     </Layout>
   );
 }

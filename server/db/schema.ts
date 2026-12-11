@@ -549,10 +549,41 @@ export const playerSeasonStats = pgTable(
     fourWickets: integer('four_wickets').notNull().default(0),
     fiveWickets: integer('five_wickets').notNull().default(0),
     catches: integer('catches').notNull().default(0),
+    caughtAndBowled: integer('caught_and_bowled').notNull().default(0),
+    stumpings: integer('stumpings').notNull().default(0),
+    runOuts: integer('run_outs').notNull().default(0),
+    directHitRunOuts: integer('direct_hit_run_outs').notNull().default(0),
+    ducks: integer('ducks').notNull().default(0),
+    dotBalls: integer('dot_balls').notNull().default(0),
+    foursConceded: integer('fours_conceded').notNull().default(0),
+    sixesConceded: integer('sixes_conceded').notNull().default(0),
     potmAwards: integer('potm_awards').notNull().default(0),
     mvpPoints: doublePrecision('mvp_points').notNull().default(0),
   },
   (table) => [uniqueIndex('uq_season_player').on(table.leagueId, table.playerId)]
+);
+
+export const fieldingEvents = pgTable(
+  'fielding_events',
+  {
+    id: text('id').primaryKey(),
+    leagueId: text('league_id').notNull().references(() => leagues.id, { onDelete: 'cascade' }),
+    matchId: text('match_id').notNull().references(() => matches.id, { onDelete: 'cascade' }),
+    inningsNumber: integer('innings_number').notNull(),
+    deliveryId: text('delivery_id').notNull().references(() => deliveries.id, { onDelete: 'cascade' }),
+    fielderPlayerId: text('fielder_player_id').notNull().references(() => players.id),
+    dismissedPlayerId: text('dismissed_player_id').notNull().references(() => players.id),
+    bowlerPlayerId: text('bowler_player_id').notNull(),
+    eventType: text('event_type').notNull(), // 'CATCH' | 'CAUGHT_AND_BOWLED' | 'STUMPING' | 'RUN_OUT' | 'DIRECT_HIT_RUN_OUT'
+    overNumber: integer('over_number').notNull(),
+    ballNumber: integer('ball_number').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_fielding_delivery').on(table.matchId, table.deliveryId),
+    index('idx_fielding_league').on(table.leagueId),
+    index('idx_fielding_fielder').on(table.fielderPlayerId),
+  ]
 );
 
 export const awards = pgTable('awards', {

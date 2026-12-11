@@ -11,6 +11,7 @@ import {
   matches,
   innings,
   deliveries,
+  fieldingEvents,
   battingScorecards,
   bowlingScorecards,
   partnerships,
@@ -723,6 +724,12 @@ export async function stepMatch(
           }))
         )
         .onConflictDoNothing();
+      await persistFieldingEventsForDeliveries(
+        db,
+        nextState.leagueId,
+        nextState.matchId,
+        newDeliveries
+      );
     }
 
     await db
@@ -824,6 +831,64 @@ function applyPvpTacticsToState(
   }
 }
 
+function mapDismissalToFieldingEventType(
+  dismissalType: string | null | undefined,
+  fielderId: string | null | undefined,
+  bowlerId: string
+): 'CATCH' | 'CAUGHT_AND_BOWLED' | 'STUMPING' | 'RUN_OUT' | null {
+  if (!dismissalType || !fielderId) return null;
+  if (dismissalType === 'Caught & Bowled') return 'CAUGHT_AND_BOWLED';
+  if (dismissalType === 'Caught') {
+    return fielderId === bowlerId ? 'CAUGHT_AND_BOWLED' : 'CATCH';
+  }
+  if (dismissalType === 'Stumped') return 'STUMPING';
+  if (dismissalType === 'Run out') return 'RUN_OUT';
+  return null;
+}
+
+async function persistFieldingEventsForDeliveries(
+  db: Awaited<ReturnType<typeof getDb>>,
+  leagueId: string,
+  matchId: string,
+  deliveryList: Array<{
+    id?: string | null;
+    inningsNumber: number;
+    sequence: number;
+    over: number;
+    ballInOver: number;
+    bowlerId: string;
+    isWicket: boolean;
+    dismissalType: string | null;
+    dismissedPlayerId: string | null;
+    fielderId: string | null;
+  }>
+) {
+  const rows: Array<typeof fieldingEvents.$inferInsert> = [];
+  for (const d of deliveryList) {
+    if (!d.isWicket || !d.fielderId || !d.dismissedPlayerId) continue;
+    if (d.fielderId === d.dismissedPlayerId) continue;
+    const eventType = mapDismissalToFieldingEventType(d.dismissalType, d.fielderId, d.bowlerId);
+    if (!eventType) continue;
+    const deliveryId = d.id || `del_${matchId}_${d.inningsNumber}_${d.sequence}`;
+    rows.push({
+      id: `fe_${deliveryId}`,
+      leagueId,
+      matchId,
+      inningsNumber: d.inningsNumber,
+      deliveryId,
+      fielderPlayerId: d.fielderId,
+      dismissedPlayerId: d.dismissedPlayerId,
+      bowlerPlayerId: d.bowlerId,
+      eventType,
+      overNumber: d.over,
+      ballNumber: d.ballInOver,
+    });
+  }
+  if (rows.length > 0) {
+    await db.insert(fieldingEvents).values(rows).onConflictDoNothing();
+  }
+}
+
 async function persistPvpCommit(
   state: LiveMatchState,
   newDeliveries: DeliveryRecord[],
@@ -864,6 +929,7 @@ async function persistPvpCommit(
         }))
       )
       .onConflictDoNothing();
+    await persistFieldingEventsForDeliveries(db, state.leagueId, state.matchId, newDeliveries);
   }
 
   await db
@@ -1435,6 +1501,52 @@ async function finalizeCompletedMatch(state: LiveMatchState, ctx: MatchEngineCon
     );
   }
 
+  // Ensure all fielding events for this match are persisted from deliveries, then aggregate
+  const matchDeliveries = await db
+    .select()
+    .from(deliveries)
+    .where(eq(deliveries.matchId, state.matchId));
+  await persistFieldingEventsForDeliveries(db, fx.leagueId, state.matchId, matchDeliveries);
+
+  const matchFieldingRows = await db
+    .select()
+    .from(fieldingEvents)
+    .where(eq(fieldingEvents.matchId, state.matchId));
+
+  const fieldingByPlayer = new Map<
+    string,
+    { catches: number; caughtAndBowled: number; stumpings: number; runOuts: number; directHitRunOuts: number }
+  >();
+  for (const fe of matchFieldingRows) {
+    const cur = fieldingByPlayer.get(fe.fielderPlayerId) ?? {
+      catches: 0,
+      caughtAndBowled: 0,
+      stumpings: 0,
+      runOuts: 0,
+      directHitRunOuts: 0,
+    };
+    if (fe.eventType === 'CATCH') cur.catches += 1;
+    else if (fe.eventType === 'CAUGHT_AND_BOWLED') {
+      cur.catches += 1;
+      cur.caughtAndBowled += 1;
+    } else if (fe.eventType === 'STUMPING') cur.stumpings += 1;
+    else if (fe.eventType === 'RUN_OUT') cur.runOuts += 1;
+    else if (fe.eventType === 'DIRECT_HIT_RUN_OUT') {
+      cur.runOuts += 1;
+      cur.directHitRunOuts += 1;
+    }
+    fieldingByPlayer.set(fe.fielderPlayerId, cur);
+  }
+
+  const bowlerBoundaries = new Map<string, { fours: number; sixes: number }>();
+  for (const del of matchDeliveries) {
+    if (!del.isFour && !del.isSix) continue;
+    const cur = bowlerBoundaries.get(del.bowlerId) ?? { fours: 0, sixes: 0 };
+    if (del.isFour) cur.fours += 1;
+    if (del.isSix) cur.sixes += 1;
+    bowlerBoundaries.set(del.bowlerId, cur);
+  }
+
   // Update Player Season Stats & Condition (Fitness/Form/Injuries)
   const playedIds = new Set<string>([
     ...ctx.homeSetup.xiPlayers.map((p) => p.id),
@@ -1455,10 +1567,13 @@ async function finalizeCompletedMatch(state: LiveMatchState, ctx: MatchEngineCon
     let bat6 = 0;
     let batted = false;
     let notOut = false;
+    let ducks = 0;
 
     let bowlBalls = 0;
+    let bowlMaidens = 0;
     let bowlRuns = 0;
     let bowlWkts = 0;
+    let bowlDots = 0;
 
     for (const inn of inningsList) {
       const bRow = inn.battingCard.find((r) => r.playerId === pid);
@@ -1469,20 +1584,39 @@ async function finalizeCompletedMatch(state: LiveMatchState, ctx: MatchEngineCon
         bat4 += bRow.fours;
         bat6 += bRow.sixes;
         if (!bRow.isOut) notOut = true;
+        if (bRow.isOut && bRow.runs === 0) ducks += 1;
       }
       const bwRow = inn.bowlingCard.find((r) => r.playerId === pid);
       if (bwRow && bwRow.ballsBowled > 0) {
         bowlBalls += bwRow.ballsBowled;
+        bowlMaidens += bwRow.maidens;
         bowlRuns += bwRow.runsConceded;
         bowlWkts += bwRow.wickets;
+        bowlDots += bwRow.dots;
       }
     }
+
+    const fld = fieldingByPlayer.get(pid) ?? {
+      catches: 0,
+      caughtAndBowled: 0,
+      stumpings: 0,
+      runOuts: 0,
+      directHitRunOuts: 0,
+    };
+    const bnd = bowlerBoundaries.get(pid) ?? { fours: 0, sixes: 0 };
 
     const isBest =
       bowlWkts > st.bestBowlingWickets ||
       (bowlWkts === st.bestBowlingWickets && bowlWkts > 0 && bowlRuns < st.bestBowlingRuns);
 
-    const mvpGain = batRuns * 0.5 + bat4 * 1 + bat6 * 2 + bowlWkts * 18;
+    const mvpGain =
+      batRuns * 0.5 +
+      bat4 * 1 +
+      bat6 * 2 +
+      bowlWkts * 18 +
+      fld.catches * 4 +
+      fld.stumpings * 5 +
+      fld.runOuts * 5;
 
     await db
       .update(playerSeasonStats)
@@ -1497,13 +1631,23 @@ async function finalizeCompletedMatch(state: LiveMatchState, ctx: MatchEngineCon
         sixes: st.sixes + bat6,
         fifties: st.fifties + (batRuns >= 50 && batRuns < 100 ? 1 : 0),
         hundreds: st.hundreds + (batRuns >= 100 ? 1 : 0),
+        ducks: st.ducks + ducks,
         ballsBowled: st.ballsBowled + bowlBalls,
+        maidens: st.maidens + bowlMaidens,
         runsConceded: st.runsConceded + bowlRuns,
         wickets: st.wickets + bowlWkts,
+        dotBalls: st.dotBalls + bowlDots,
+        foursConceded: st.foursConceded + bnd.fours,
+        sixesConceded: st.sixesConceded + bnd.sixes,
         bestBowlingWickets: isBest ? bowlWkts : st.bestBowlingWickets,
         bestBowlingRuns: isBest ? bowlRuns : st.bestBowlingRuns,
         fourWickets: st.fourWickets + (bowlWkts === 4 ? 1 : 0),
         fiveWickets: st.fiveWickets + (bowlWkts >= 5 ? 1 : 0),
+        catches: st.catches + fld.catches,
+        caughtAndBowled: st.caughtAndBowled + fld.caughtAndBowled,
+        stumpings: st.stumpings + fld.stumpings,
+        runOuts: st.runOuts + fld.runOuts,
+        directHitRunOuts: st.directHitRunOuts + fld.directHitRunOuts,
         potmAwards: st.potmAwards + (state.playerOfTheMatchId === pid ? 1 : 0),
         mvpPoints: Number((st.mvpPoints + mvpGain).toFixed(1)),
       })

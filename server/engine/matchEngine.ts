@@ -759,12 +759,19 @@ export function simulateNextBall(
       const bowledCutoff = caughtCutoff + (0.78 - 0.56) * Math.min(1.25, executedDelivery.bowledLbwBias);
       const lbwCutoff = Math.min(0.92, bowledCutoff + (0.91 - 0.78) * Math.min(1.25, executedDelivery.bowledLbwBias));
       if (wkRoll < caughtCutoff) {
-        dismissalType = 'Caught';
-        const catchers = bowlingSetup.xiPlayers.filter((p) => p.id !== bowler.id);
-        const catcher = rng.pick(catchers);
-        fielderId = catcher.id;
-        shotDistance = 0.65;
-        commentary = `WICKET! ${striker.name} skies a ${deliverySpec.name.toLowerCase()} and ${catcher.name} takes a sharp catch off ${bowler.name}!`;
+        if (rng.next() < 0.1) {
+          dismissalType = 'Caught & Bowled';
+          fielderId = bowler.id;
+          shotDistance = 0.25;
+          commentary = `CAUGHT & BOWLED! ${bowler.name} reacts quickly and grabs a sharp return catch off ${striker.name}!`;
+        } else {
+          dismissalType = 'Caught';
+          const catchers = bowlingSetup.xiPlayers.filter((p) => p.id !== bowler.id);
+          const catcher = rng.pick(catchers.length > 0 ? catchers : bowlingSetup.xiPlayers);
+          fielderId = catcher.id;
+          shotDistance = 0.65;
+          commentary = `WICKET! ${striker.name} skies a ${deliverySpec.name.toLowerCase()} and ${catcher.name} takes a sharp catch off ${bowler.name}!`;
+        }
       } else if (wkRoll < bowledCutoff) {
         dismissalType = 'Bowled';
         shotDistance = 0.08;
@@ -873,8 +880,10 @@ export function simulateNextBall(
     strikerRow.isOut = true;
     const fielderName = fielderId ? ctx.playersById.get(fielderId)?.name : '';
     strikerRow.dismissalText =
-      dismissalType === 'Caught'
-        ? `c ${fielderName} b ${bowler.name}`
+      dismissalType === 'Caught & Bowled'
+        ? `c & b ${bowler.name}`
+        : dismissalType === 'Caught'
+          ? `c ${fielderName} b ${bowler.name}`
         : dismissalType === 'Bowled'
           ? `b ${bowler.name}`
           : dismissalType === 'LBW'

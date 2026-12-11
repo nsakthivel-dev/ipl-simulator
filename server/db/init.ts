@@ -418,10 +418,36 @@ CREATE TABLE IF NOT EXISTS player_season_stats (
   four_wickets INTEGER NOT NULL DEFAULT 0,
   five_wickets INTEGER NOT NULL DEFAULT 0,
   catches INTEGER NOT NULL DEFAULT 0,
+  caught_and_bowled INTEGER NOT NULL DEFAULT 0,
+  stumpings INTEGER NOT NULL DEFAULT 0,
+  run_outs INTEGER NOT NULL DEFAULT 0,
+  direct_hit_run_outs INTEGER NOT NULL DEFAULT 0,
+  ducks INTEGER NOT NULL DEFAULT 0,
+  dot_balls INTEGER NOT NULL DEFAULT 0,
+  fours_conceded INTEGER NOT NULL DEFAULT 0,
+  sixes_conceded INTEGER NOT NULL DEFAULT 0,
   potm_awards INTEGER NOT NULL DEFAULT 0,
   mvp_points DOUBLE PRECISION NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_season_player ON player_season_stats(league_id, player_id);
+
+CREATE TABLE IF NOT EXISTS fielding_events (
+  id TEXT PRIMARY KEY,
+  league_id TEXT NOT NULL REFERENCES leagues(id) ON DELETE CASCADE,
+  match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  innings_number INTEGER NOT NULL,
+  delivery_id TEXT NOT NULL REFERENCES deliveries(id) ON DELETE CASCADE,
+  fielder_player_id TEXT NOT NULL REFERENCES players(id),
+  dismissed_player_id TEXT NOT NULL REFERENCES players(id),
+  bowler_player_id TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  over_number INTEGER NOT NULL,
+  ball_number INTEGER NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fielding_delivery ON fielding_events(match_id, delivery_id);
+CREATE INDEX IF NOT EXISTS idx_fielding_league ON fielding_events(league_id);
+CREATE INDEX IF NOT EXISTS idx_fielding_fielder ON fielding_events(fielder_player_id);
 
 CREATE TABLE IF NOT EXISTS awards (
   id TEXT PRIMARY KEY,
@@ -624,6 +650,83 @@ SET instance_attributes = jsonb_build_object(
 FROM player_attributes pa
 WHERE sp.player_id = pa.player_id
   AND sp.instance_attributes IS NULL;
+
+ALTER TABLE player_season_stats ADD COLUMN IF NOT EXISTS caught_and_bowled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE player_season_stats ADD COLUMN IF NOT EXISTS stumpings INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE player_season_stats ADD COLUMN IF NOT EXISTS run_outs INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE player_season_stats ADD COLUMN IF NOT EXISTS direct_hit_run_outs INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE player_season_stats ADD COLUMN IF NOT EXISTS ducks INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE player_season_stats ADD COLUMN IF NOT EXISTS dot_balls INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE player_season_stats ADD COLUMN IF NOT EXISTS fours_conceded INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE player_season_stats ADD COLUMN IF NOT EXISTS sixes_conceded INTEGER NOT NULL DEFAULT 0;
+
+INSERT INTO fielding_events (
+  id,
+  league_id,
+  match_id,
+  innings_number,
+  delivery_id,
+  fielder_player_id,
+  dismissed_player_id,
+  bowler_player_id,
+  event_type,
+  over_number,
+  ball_number
+)
+SELECT
+  'fe_' || d.id,
+  m.league_id,
+  d.match_id,
+  d.innings_number,
+  d.id,
+  d.fielder_id,
+  d.dismissed_player_id,
+  d.bowler_id,
+  CASE
+    WHEN d.dismissal_type = 'Caught & Bowled' THEN 'CAUGHT_AND_BOWLED'
+    WHEN d.dismissal_type = 'Caught' AND d.fielder_id = d.bowler_id THEN 'CAUGHT_AND_BOWLED'
+    WHEN d.dismissal_type = 'Caught' THEN 'CATCH'
+    WHEN d.dismissal_type = 'Stumped' THEN 'STUMPING'
+    ELSE 'RUN_OUT'
+  END,
+  d.over,
+  d.ball_in_over
+FROM deliveries d
+JOIN matches m ON m.id = d.match_id
+WHERE d.is_wicket = TRUE
+  AND d.fielder_id IS NOT NULL
+  AND d.dismissed_player_id IS NOT NULL
+  AND d.fielder_id <> d.dismissed_player_id
+  AND d.dismissal_type IN ('Caught', 'Caught & Bowled', 'Stumped', 'Run out')
+  AND EXISTS (SELECT 1 FROM players p WHERE p.id = d.fielder_id)
+  AND EXISTS (SELECT 1 FROM players p WHERE p.id = d.dismissed_player_id)
+ON CONFLICT (match_id, delivery_id) DO NOTHING;
+
+UPDATE player_season_stats pss
+SET
+  catches = COALESCE(agg.catches_cnt, 0),
+  caught_and_bowled = COALESCE(agg.cnb_cnt, 0),
+  stumpings = COALESCE(agg.stump_cnt, 0),
+  run_outs = COALESCE(agg.ro_cnt, 0)
+FROM (
+  SELECT
+    fe.league_id,
+    fe.fielder_player_id,
+    COUNT(*) FILTER (WHERE fe.event_type IN ('CATCH', 'CAUGHT_AND_BOWLED'))::INTEGER AS catches_cnt,
+    COUNT(*) FILTER (WHERE fe.event_type = 'CAUGHT_AND_BOWLED')::INTEGER AS cnb_cnt,
+    COUNT(*) FILTER (WHERE fe.event_type = 'STUMPING')::INTEGER AS stump_cnt,
+    COUNT(*) FILTER (WHERE fe.event_type IN ('RUN_OUT', 'DIRECT_HIT_RUN_OUT'))::INTEGER AS ro_cnt
+  FROM fielding_events fe
+  GROUP BY fe.league_id, fe.fielder_player_id
+) agg
+WHERE pss.league_id = agg.league_id
+  AND pss.player_id = agg.fielder_player_id
+  AND (
+    pss.catches <> agg.catches_cnt OR
+    pss.caught_and_bowled <> agg.cnb_cnt OR
+    pss.stumpings <> agg.stump_cnt OR
+    pss.run_outs <> agg.ro_cnt
+  );
 `;
 
 export async function initializeDatabase(): Promise<void> {
