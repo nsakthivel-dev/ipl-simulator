@@ -86,12 +86,15 @@ const launchPayloadSchema = z.object({
           purchaseType: z.enum(['RETAINED', 'PURCHASED']),
           battingHand: z.string().nullable().optional(),
           bowlingStyle: z.string().nullable().optional(),
-          age: z.number().int().min(15).max(55).nullable().optional(),
+          bowlingArm: z.string().nullable().optional(),
+          age: z.number().finite().min(10).max(120).nullable().optional(),
           photoPath: z.string().nullable().optional(),
           ovr: z.number().min(1).max(100).nullable().optional(),
           primaryTrait: z.string().nullable().optional(),
           secondaryTrait: z.string().nullable().optional(),
           weakness: z.string().nullable().optional(),
+          isLegend: z.boolean().optional(),
+          legendOrigin: z.string().nullable().optional(),
           originalSourceData: z.record(z.unknown()).optional(),
         })
       ),
@@ -530,7 +533,7 @@ export async function launchLeagueFromAuction(
             name: pl.name,
             nationality: pl.nationality || 'India',
             isOverseas: pl.isOverseas,
-            age: pl.age ?? 26,
+            age: typeof pl.age === 'number' && Number.isFinite(pl.age) ? Math.round(pl.age) : 26,
             role,
             battingHand,
             bowlingStyle,
@@ -1057,6 +1060,35 @@ export async function createOrUpdatePendingAuctionHandoff(rawPayload: unknown) {
   }
   const payload = parsed.data;
   const db = await getDb();
+
+  // Validate 10 franchises, no duplicate player assignments, and no duplicate human ownership before storing handoff
+  const franchiseCodeSet = new Set(payload.franchises.map((f) => f.franchiseCode.toUpperCase()));
+  for (const f of FRANCHISES) {
+    if (!franchiseCodeSet.has(f.code)) {
+      throw new Error(`Missing franchise squad in pending auction payload: ${f.code}`);
+    }
+  }
+  const seenHumanFranchises = new Set<string>();
+  for (const part of payload.participants) {
+    const code = part.franchiseCode.toUpperCase();
+    if (seenHumanFranchises.has(code)) {
+      throw new Error(`Duplicate human ownership for franchise ${code}`);
+    }
+    seenHumanFranchises.add(code);
+  }
+  const globalAssignedIds = new Map<string, string>();
+  for (const fData of payload.franchises) {
+    const fCode = fData.franchiseCode.toUpperCase();
+    for (const pl of fData.players) {
+      const prevOwner = globalAssignedIds.get(pl.id);
+      if (prevOwner) {
+        throw new Error(
+          `Duplicate player assignment in pending payload: ${pl.name} (${pl.id}) in ${prevOwner} and ${fCode}`
+        );
+      }
+      globalAssignedIds.set(pl.id, fCode);
+    }
+  }
 
   // Check if league was already created for this auctionRoomId
   const existingInteg = await db
