@@ -171,6 +171,23 @@ describe('Tournament Statistics, Catch Recording & Full Match Reconciliation', (
     expect(apiRes.body.fieldingRecords.totalStumpings).toBe(expectedTotalStumpings);
     expect(apiRes.body.fieldingRecords.totalRunOuts).toBe(expectedTotalRunOuts);
 
+    // Verify GET /api/matches/:fixtureId works fast for AI vs AI completed matches (even when user's franchise isn't playing)
+    const aiOnlyFx = fxRows.find(
+      (f) =>
+        (f.id === fx1.id || f.id === fx2.id) &&
+        f.homeFranchiseId !== FRANCHISES[0].id &&
+        f.awayFranchiseId !== FRANCHISES[0].id
+    ) ?? fx2;
+    const t0 = performance.now();
+    const matchRes = await request(app)
+      .get(`/api/matches/${aiOnlyFx.id}`)
+      .set('Cookie', cookie);
+    const elapsedMs = performance.now() - t0;
+    expect(matchRes.status).toBe(200);
+    expect(matchRes.body.match?.status).toBe('completed');
+    expect(matchRes.body.deliveries?.length).toBeGreaterThan(0);
+    expect(elapsedMs).toBeLessThan(1000);
+
     // Simulate backend restart / idempotent migration re-run -> stats must remain identical
     await initializeDatabase();
     const apiResAfterRestart = await request(app)

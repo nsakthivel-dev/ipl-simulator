@@ -23,6 +23,47 @@ import type { LiveMatchState } from '../../shared/types.js';
 
 export const matchesRouter = Router();
 
+async function verifyCanViewMatch(
+  fixtureId: string,
+  userId: string
+): Promise<{ fx: typeof fixtures.$inferSelect; franchiseId: string | null }> {
+  const db = await getDb();
+  const fxRows = await db.select().from(fixtures).where(eq(fixtures.id, fixtureId));
+  const fx = fxRows[0];
+  if (!fx) {
+    const err = new Error('Fixture not found');
+    (err as any).status = 404;
+    throw err;
+  }
+
+  const parts = await db
+    .select()
+    .from(leagueParticipants)
+    .where(and(eq(leagueParticipants.leagueId, fx.leagueId), eq(leagueParticipants.userId, userId)));
+  const myPart = parts[0];
+  if (!myPart) {
+    const err = new Error('Unauthorized: not a participant of this league');
+    (err as any).status = 403;
+    throw err;
+  }
+
+  // Any league member can view completed matches (including AI vs AI results)
+  if (fx.status.toUpperCase() === 'COMPLETED') {
+    return { fx, franchiseId: myPart.franchiseId };
+  }
+
+  const isParticipantInFixture =
+    Boolean(myPart.franchiseId) &&
+    (myPart.franchiseId === fx.homeFranchiseId || myPart.franchiseId === fx.awayFranchiseId);
+  if (!isParticipantInFixture) {
+    const err = new Error('This fixture does not belong to your franchise. You can access matches involving your own team.');
+    (err as any).status = 403;
+    throw err;
+  }
+
+  return { fx, franchiseId: myPart.franchiseId };
+}
+
 async function verifyCanControlMatch(fixtureId: string, userId: string): Promise<{ franchiseId: string | null }> {
   const db = await getDb();
   const fxRows = await db.select().from(fixtures).where(eq(fixtures.id, fixtureId));
@@ -128,9 +169,62 @@ matchesRouter.post('/:fixtureId/toss/decision', requireAuth, async (req, res) =>
 matchesRouter.get('/:fixtureId', requireAuth, async (req, res) => {
   try {
     const fixtureId = String(req.params.fixtureId);
+    const { fx } = await verifyCanViewMatch(fixtureId, req.user!.id);
+    const db = await getDb();
+
+    // Fast-path for already-completed matches (skips heavy buildTeamSetup / tactics / attributes)
+    if (fx.status.toUpperCase() === 'COMPLETED') {
+      const [mRow] = await db.select().from(matches).where(eq(matches.fixtureId, fixtureId));
+      if (mRow && mRow.status === 'completed' && mRow.stateSnapshot) {
+        const state = mRow.stateSnapshot as unknown as LiveMatchState;
+        const playerIdsSet = new Set<string>();
+        for (const innItem of [state.innings1, state.innings2].filter(Boolean)) {
+          for (const b of innItem!.battingCard) playerIdsSet.add(b.playerId);
+          for (const bw of innItem!.bowlingCard) playerIdsSet.add(bw.playerId);
+        }
+        if (state.playerOfTheMatchId) playerIdsSet.add(state.playerOfTheMatchId);
+        const idList = Array.from(playerIdsSet);
+
+        const [allDeliveries, pRows] = await Promise.all([
+          db
+            .select()
+            .from(deliveries)
+            .where(eq(deliveries.matchId, state.matchId))
+            .orderBy(asc(deliveries.sequence)),
+          idList.length > 0
+            ? db
+                .select({
+                  id: players.id,
+                  name: players.name,
+                  role: players.role,
+                  portraitUrl: players.portraitUrl,
+                })
+                .from(players)
+                .where(inArray(players.id, idList))
+            : Promise.resolve([]),
+        ]);
+
+        const playerMeta: Record<string, { role?: string; portraitUrl?: string | null; name?: string }> = {};
+        const playerPortraits: Record<string, string> = {};
+        for (const pr of pRows) {
+          playerMeta[pr.id] = { role: pr.role, portraitUrl: pr.portraitUrl, name: pr.name };
+          if (pr.portraitUrl) playerPortraits[pr.id] = pr.portraitUrl;
+        }
+
+        res.json({
+          match: state,
+          deliveries: allDeliveries,
+          recommendation: null,
+          playerMeta,
+          playerPortraits,
+          playerLiveMeta: {},
+        });
+        return;
+      }
+    }
+
     await verifyCanControlMatch(fixtureId, req.user!.id);
     const { state } = await startOrGetMatch(fixtureId);
-    const db = await getDb();
     const allDeliveries = await db
       .select()
       .from(deliveries)

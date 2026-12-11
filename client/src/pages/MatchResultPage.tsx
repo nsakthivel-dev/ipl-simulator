@@ -13,20 +13,39 @@ export function MatchResultPage() {
   const [match, setMatch] = useState<LiveMatchState | null>(null);
   const [deliveries, setDeliveries] = useState<DeliveryRecord[]>([]);
   const [playerPortraits, setPlayerPortraits] = useState<Record<string, string>>({});
+  const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (!fixtureId) return;
+    setError(null);
     apiFetch<{
       match: LiveMatchState;
       deliveries?: DeliveryRecord[];
       playerPortraits?: Record<string, string>;
-    }>(`/api/matches/${fixtureId}`).then((d) => {
-      setMatch(d.match);
-      setDeliveries(d.deliveries || []);
-      if (d.playerPortraits) setPlayerPortraits(d.playerPortraits);
-    });
+    }>(`/api/matches/${fixtureId}`)
+      .then((d) => {
+        setMatch(d.match);
+        setDeliveries(d.deliveries || []);
+        if (d.playerPortraits) setPlayerPortraits(d.playerPortraits);
+      })
+      .catch((err: any) => {
+        setError(err?.message || 'Failed to load match result.');
+      });
   }, [fixtureId]);
+
+  if (error) {
+    return (
+      <Layout leagueId={leagueId}>
+        <div className="p-6 space-y-3">
+          <div className="text-rose-400 text-sm font-semibold">{error}</div>
+          <Link to={`/league/${leagueId}/fixtures`} className="inline-block text-xs font-bold text-sky-400 hover:underline">
+            ← Back to Fixtures
+          </Link>
+        </div>
+      </Layout>
+    );
+  }
 
   if (!match) {
     return (
