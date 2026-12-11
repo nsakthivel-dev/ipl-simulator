@@ -38,6 +38,7 @@ import { syncLeagueFixturesControl } from './fixtureEligibility.js';
 import { resolveAuthoritativeOvr } from './ovrSyncService.js';
 
 const BRIDGE_SYSTEM_USER_ID = 'usr_auction_bridge';
+const inFlightPendingCreations = new Map<string, Promise<any>>();
 
 const launchPayloadSchema = z.object({
   auctionRoomId: z.string().min(3).max(120),
@@ -967,6 +968,9 @@ export async function claimAuctionInvite(params: {
       .where(and(eq(leagueParticipants.leagueId, leagueId), eq(leagueParticipants.userId, params.userId)));
 
     if (existingForUser[0]) {
+      if (existingForUser[0].franchiseId !== mapping.franchiseId) {
+        throw new Error('You already control another franchise in this league');
+      }
       reconnected = true;
       await tx
         .update(leagueParticipants)
@@ -1239,6 +1243,22 @@ export async function getPendingAuctionHandoff(pendingToken: string) {
 }
 
 export async function createLeagueFromPendingHandoff(params: {
+  pendingToken: string;
+  userId: string;
+  userDisplayName: string;
+  leagueNameOverride?: string;
+}) {
+  const inFlight = inFlightPendingCreations.get(params.pendingToken);
+  if (inFlight) return inFlight;
+
+  const task = createLeagueFromPendingHandoffImpl(params).finally(() => {
+    inFlightPendingCreations.delete(params.pendingToken);
+  });
+  inFlightPendingCreations.set(params.pendingToken, task);
+  return task;
+}
+
+async function createLeagueFromPendingHandoffImpl(params: {
   pendingToken: string;
   userId: string;
   userDisplayName: string;
