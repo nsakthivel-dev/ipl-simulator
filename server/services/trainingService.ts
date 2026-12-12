@@ -39,13 +39,20 @@ import {
   ALL_TRAINING_PROGRAMMES,
   BATTING_PROGRAMMES,
   BOWLING_PROGRAMMES,
+  FIELDING_PROGRAMMES,
+  FITNESS_MENTAL_PROGRAMMES,
+  TRAINING_METHODS,
+  TRAINING_DIFFICULTIES,
   MAX_TRAINING_BATTERS,
   MAX_TRAINING_BOWLERS,
   computeTrainingOutcome,
   rollRealisticTrainingOutcome,
   getPrimaryTrainingCategory,
+  getEligibleProgrammesForPlayer,
   type TrainingCategory,
+  type TrainingDifficulty,
   type TrainingIntensity,
+  type TrainingMethod,
   type TrainingOutcomeTier,
   type TrainingHistoryEntry,
 } from '../../shared/formAndTraining.js';
@@ -58,12 +65,16 @@ export interface TrainingSelectionInput {
   category: TrainingCategory;
   programme: string;
   intensity?: TrainingIntensity;
+  difficulty?: TrainingDifficulty;
+  method?: TrainingMethod;
 }
 
 function validateSelections(selections: TrainingSelectionInput[]) {
   const seenPlayers = new Set<string>();
   let batCount = 0;
   let bowlCount = 0;
+  let fieldCount = 0;
+  let fitCount = 0;
 
   for (const sel of selections) {
     if (seenPlayers.has(sel.playerId)) {
@@ -72,6 +83,8 @@ function validateSelections(selections: TrainingSelectionInput[]) {
     seenPlayers.add(sel.playerId);
     if (sel.category === 'batting') batCount++;
     else if (sel.category === 'bowling') bowlCount++;
+    else if (sel.category === 'fielding') fieldCount++;
+    else if (sel.category === 'fitness') fitCount++;
     else throw new Error(`Invalid training category: ${sel.category}`);
 
     const validProg = ALL_TRAINING_PROGRAMMES.some(
@@ -80,6 +93,9 @@ function validateSelections(selections: TrainingSelectionInput[]) {
     if (!validProg) {
       throw new Error(`Invalid training programme ${sel.programme} for ${sel.category}`);
     }
+    if (sel.method && !TRAINING_METHODS.includes(sel.method)) {
+      throw new Error(`Invalid training method: ${sel.method}`);
+    }
   }
 
   if (batCount > MAX_TRAINING_BATTERS) {
@@ -87,6 +103,12 @@ function validateSelections(selections: TrainingSelectionInput[]) {
   }
   if (bowlCount > MAX_TRAINING_BOWLERS) {
     throw new Error(`You can select at most ${MAX_TRAINING_BOWLERS} bowlers for training.`);
+  }
+  if (fieldCount > 4) {
+    throw new Error('You can select at most 4 players for fielding training.');
+  }
+  if (fitCount > 4) {
+    throw new Error('You can select at most 4 players for fitness & mental training.');
   }
 }
 
@@ -178,6 +200,10 @@ export async function getTrainingCentreOverview(params: { leagueId: string; user
     maxBowlers: MAX_TRAINING_BOWLERS,
     battingProgrammes: BATTING_PROGRAMMES,
     bowlingProgrammes: BOWLING_PROGRAMMES,
+    fieldingProgrammes: FIELDING_PROGRAMMES,
+    fitnessProgrammes: FITNESS_MENTAL_PROGRAMMES,
+    trainingMethods: TRAINING_METHODS,
+    trainingDifficulties: TRAINING_DIFFICULTIES,
   };
 }
 
@@ -213,6 +239,14 @@ export async function confirmHumanTrainingSession(params: {
 
   const db = await getDb();
   return db.transaction(async (tx) => {
+    const [fxRow] = await tx
+      .select({ id: fixtures.id })
+      .from(fixtures)
+      .where(and(eq(fixtures.id, params.fixtureId), eq(fixtures.leagueId, params.leagueId)));
+    if (!fxRow) {
+      throw new Error('Fixture does not belong to this league');
+    }
+
     const existing = await tx
       .select()
       .from(trainingSessions)
@@ -246,8 +280,22 @@ export async function confirmHumanTrainingSession(params: {
       const intensity: TrainingIntensity = sel.intensity ?? 'standard';
       const progDef = ALL_TRAINING_PROGRAMMES.find((p) => p.id === sel.programme && p.category === sel.category);
       if (!progDef) throw new Error(`Invalid training programme ${sel.programme}`);
+      const eligible = getEligibleProgrammesForPlayer({
+        role: row.p.role,
+        bowlingStyle: row.p.bowlingStyle,
+        battingRating: row.sp.battingRating ?? row.p.battingRating,
+        bowlingRating: row.sp.bowlingRating ?? row.p.bowlingRating,
+      });
+      const canCategory = eligible.some((e) => e.category === sel.category);
+      if (!canCategory || (progDef.wicketkeeperOnly && !eligible.some((e) => e.id === progDef.id))) {
+        throw new Error(`${row.p.name} is not eligible for ${progDef.label}.`);
+      }
       const instAttrs = resolveInstanceAttrMap(row.sp, row.attr as Record<string, unknown> | null);
       const currentSkill = Number(instAttrs[progDef.bonusSkill] ?? 70);
+      const beforeValues: Record<string, number> = {};
+      for (const k of progDef.targetAttributes) {
+        beforeValues[k] = Number(instAttrs[k] ?? currentSkill);
+      }
       const preview = computeTrainingOutcome({
         playerId: row.p.id,
         externalPlayerId: row.p.externalPlayerId,
@@ -262,7 +310,12 @@ export async function confirmHumanTrainingSession(params: {
         category: sel.category,
         programme: progDef.id,
         programmeLabel: progDef.label,
+        method: sel.method ?? progDef.defaultMethod,
+        difficulty: sel.difficulty ?? 'intermediate',
         bonusSkill: progDef.bonusSkill,
+        targetAttributes: [...progDef.targetAttributes],
+        beforeValues,
+        afterValues: { ...beforeValues },
         intensity,
         outcome: 'no_change' as TrainingOutcomeTier,
         previousValue: currentSkill,
@@ -373,20 +426,26 @@ export async function commitPendingHumanTrainingSessions(
             externalPlayerId: p.externalPlayerId,
             age: p.age,
             currentSkill,
+            currentAttributes: instAttrs,
             currentForm: sp.form,
             currentWorkload: sp.workload ?? 0,
             fitness: sp.fitness,
             category: sel.category,
             programmeId: sel.programme,
             intensity: sel.intensity ?? 'standard',
+            difficulty: sel.difficulty as TrainingDifficulty | undefined,
+            method: sel.method as TrainingMethod | undefined,
             randomFn: () => crypto.randomInt(0, 10000) / 10000,
           });
 
           const nextInstanceAttrs: Record<string, number> = {
             ...instAttrs,
-            [outcome.programme.bonusSkill]: outcome.newValue,
-            fitness: outcome.newFitness,
+            ...outcome.afterValues,
+            fitness: outcome.afterValues.fitness ?? outcome.newFitness,
           };
+          const updatedFormVal = outcome.afterValues.form ?? sp.form;
+          const updatedConfVal = outcome.afterValues.confidence ?? sp.confidence;
+          const updatedFitVal = outcome.afterValues.fitness ?? outcome.newFitness;
 
           const historyEntry: TrainingHistoryEntry = {
             sessionId: fresh.id,
@@ -395,14 +454,19 @@ export async function commitPendingHumanTrainingSessions(
             category: sel.category,
             programme: outcome.programme.id,
             programmeLabel: outcome.programme.label,
+            method: outcome.method,
+            difficulty: outcome.difficulty,
             bonusSkill: outcome.programme.bonusSkill,
+            targetAttributes: [...outcome.programme.targetAttributes],
+            beforeValues: outcome.beforeValues,
+            afterValues: outcome.afterValues,
             intensity: outcome.intensity,
             outcome: outcome.outcome,
             previousValue: outcome.previousValue,
             newValue: outcome.newValue,
             delta: outcome.delta,
             workloadAfter: outcome.newWorkload,
-            fitnessAfter: outcome.newFitness,
+            fitnessAfter: updatedFitVal,
             message: outcome.message,
           };
           const nextHistory = [historyEntry, ...((sp.trainingHistory as TrainingHistoryEntry[] | null) ?? [])].slice(0, 20);
@@ -414,7 +478,9 @@ export async function commitPendingHumanTrainingSessions(
               seasonName,
               instanceAttributes: nextInstanceAttrs,
               workload: outcome.newWorkload,
-              fitness: outcome.newFitness,
+              fitness: updatedFitVal,
+              form: updatedFormVal,
+              confidence: updatedConfVal,
               trainingHistory: nextHistory,
               trainingFocus: {
                 fixtureId: targetFixtureId,
@@ -425,7 +491,7 @@ export async function commitPendingHumanTrainingSessions(
                 effectiveness: outcome.effectiveness,
               },
             })
-            .where(eq(squadPlayers.id, sp.id));
+            .where(and(eq(squadPlayers.id, sp.id), eq(squadPlayers.squadId, sq.id)));
 
           await tx.insert(playerTrainingLogs).values({
             id: `ptl_${crypto.randomUUID()}`,
@@ -437,9 +503,9 @@ export async function commitPendingHumanTrainingSessions(
             playerId: p.id,
             trainingType: sel.category,
             programme: outcome.programme.id,
-            attributesAffected: [outcome.programme.bonusSkill],
-            previousValues: { [outcome.programme.bonusSkill]: outcome.previousValue, fitness: sp.fitness },
-            newValues: { [outcome.programme.bonusSkill]: outcome.newValue, fitness: outcome.newFitness },
+            attributesAffected: [...outcome.programme.targetAttributes],
+            previousValues: { ...outcome.beforeValues, fitness: sp.fitness },
+            newValues: { ...outcome.afterValues, fitness: updatedFitVal },
             trainingOutcome: outcome.outcome,
             success: outcome.delta > 0,
             progressionAmount: outcome.delta,
@@ -451,18 +517,23 @@ export async function commitPendingHumanTrainingSessions(
             category: sel.category,
             programme: outcome.programme.id,
             programmeLabel: outcome.programme.label,
+            method: outcome.method,
+            difficulty: outcome.difficulty,
             bonusSkill: outcome.programme.bonusSkill,
+            targetAttributes: [...outcome.programme.targetAttributes],
+            beforeValues: outcome.beforeValues,
+            afterValues: outcome.afterValues,
             intensity: outcome.intensity,
             outcome: outcome.outcome,
             previousValue: outcome.previousValue,
             newValue: outcome.newValue,
             attributeDelta: outcome.delta,
             previousForm: sp.form,
-            updatedForm: sp.form,
-            formDelta: 0,
+            updatedForm: updatedFormVal,
+            formDelta: updatedFormVal - sp.form,
             workloadBefore: sp.workload ?? 0,
             workloadAfter: outcome.newWorkload,
-            fitnessAfter: outcome.newFitness,
+            fitnessAfter: updatedFitVal,
             effectiveness: outcome.effectiveness,
             resultLabel: getOutcomeResultLabel(outcome.outcome),
             message: outcome.message,
@@ -507,6 +578,14 @@ export async function applyTrainingSession(params: {
   const db = await getDb();
 
   return db.transaction(async (tx) => {
+    const [fxRow] = await tx
+      .select({ id: fixtures.id })
+      .from(fixtures)
+      .where(and(eq(fixtures.id, params.fixtureId), eq(fixtures.leagueId, params.leagueId)));
+    if (!fxRow) {
+      throw new Error('Fixture does not belong to this league');
+    }
+
     const existing = await tx
       .select()
       .from(trainingSessions)
@@ -548,7 +627,12 @@ export async function applyTrainingSession(params: {
       category: TrainingCategory;
       programme: string;
       programmeLabel: string;
+      method?: string;
+      difficulty?: string;
       bonusSkill: string;
+      targetAttributes?: string[];
+      beforeValues?: Record<string, number>;
+      afterValues?: Record<string, number>;
       intensity?: TrainingIntensity;
       outcome?: TrainingOutcomeTier;
       previousValue?: number;
@@ -575,6 +659,16 @@ export async function applyTrainingSession(params: {
       if (sel) {
         const progDef = ALL_TRAINING_PROGRAMMES.find((pr) => pr.id === sel.programme && pr.category === sel.category);
         if (!progDef) throw new Error(`Invalid training programme ${sel.programme}`);
+        const eligible = getEligibleProgrammesForPlayer({
+          role: p.role,
+          bowlingStyle: p.bowlingStyle,
+          battingRating: sp.battingRating ?? p.battingRating,
+          bowlingRating: sp.bowlingRating ?? p.bowlingRating,
+        });
+        const canCategory = eligible.some((e) => e.category === sel.category);
+        if (!canCategory || (progDef.wicketkeeperOnly && !eligible.some((e) => e.id === progDef.id))) {
+          throw new Error(`${p.name} is not eligible for ${progDef.label}.`);
+        }
         const instAttrs = resolveInstanceAttrMap(sp, attr as Record<string, unknown> | null);
         const currentSkill = Number(instAttrs[progDef.bonusSkill] ?? 70);
         const outcome = rollRealisticTrainingOutcome({
@@ -582,20 +676,26 @@ export async function applyTrainingSession(params: {
           externalPlayerId: p.externalPlayerId,
           age: p.age,
           currentSkill,
+          currentAttributes: instAttrs,
           currentForm: sp.form,
           currentWorkload: sp.workload ?? 0,
           fitness: sp.fitness,
           category: sel.category,
           programmeId: sel.programme,
           intensity: sel.intensity ?? 'standard',
+          difficulty: sel.difficulty,
+          method: sel.method,
           randomFn: () => crypto.randomInt(0, 10000) / 10000,
         });
 
         const nextInstanceAttrs: Record<string, number> = {
           ...instAttrs,
-          [outcome.programme.bonusSkill]: outcome.newValue,
-          fitness: outcome.newFitness,
+          ...outcome.afterValues,
+          fitness: outcome.afterValues.fitness ?? outcome.newFitness,
         };
+        const updatedFormVal = outcome.afterValues.form ?? sp.form;
+        const updatedConfVal = outcome.afterValues.confidence ?? sp.confidence;
+        const updatedFitVal = outcome.afterValues.fitness ?? outcome.newFitness;
 
         const historyEntry: TrainingHistoryEntry = {
           sessionId,
@@ -604,14 +704,19 @@ export async function applyTrainingSession(params: {
           category: sel.category,
           programme: outcome.programme.id,
           programmeLabel: outcome.programme.label,
+          method: outcome.method,
+          difficulty: outcome.difficulty,
           bonusSkill: outcome.programme.bonusSkill,
+          targetAttributes: [...outcome.programme.targetAttributes],
+          beforeValues: outcome.beforeValues,
+          afterValues: outcome.afterValues,
           intensity: outcome.intensity,
           outcome: outcome.outcome,
           previousValue: outcome.previousValue,
           newValue: outcome.newValue,
           delta: outcome.delta,
           workloadAfter: outcome.newWorkload,
-          fitnessAfter: outcome.newFitness,
+          fitnessAfter: updatedFitVal,
           message: outcome.message,
         };
         const nextHistory = [historyEntry, ...((sp.trainingHistory as TrainingHistoryEntry[] | null) ?? [])].slice(0, 20);
@@ -623,7 +728,9 @@ export async function applyTrainingSession(params: {
             seasonName,
             instanceAttributes: nextInstanceAttrs,
             workload: outcome.newWorkload,
-            fitness: outcome.newFitness,
+            fitness: updatedFitVal,
+            form: updatedFormVal,
+            confidence: updatedConfVal,
             trainingHistory: nextHistory,
             trainingFocus: {
               fixtureId: params.fixtureId,
@@ -634,7 +741,7 @@ export async function applyTrainingSession(params: {
               effectiveness: outcome.effectiveness,
             },
           })
-          .where(eq(squadPlayers.id, sp.id));
+          .where(and(eq(squadPlayers.id, sp.id), eq(squadPlayers.squadId, sq.id)));
 
         pendingLogs.push({
           id: `ptl_${crypto.randomUUID()}`,
@@ -646,9 +753,9 @@ export async function applyTrainingSession(params: {
           playerId: p.id,
           trainingType: sel.category,
           programme: outcome.programme.id,
-          attributesAffected: [outcome.programme.bonusSkill],
-          previousValues: { [outcome.programme.bonusSkill]: outcome.previousValue, fitness: sp.fitness },
-          newValues: { [outcome.programme.bonusSkill]: outcome.newValue, fitness: outcome.newFitness },
+          attributesAffected: [...outcome.programme.targetAttributes],
+          previousValues: { ...outcome.beforeValues, fitness: sp.fitness },
+          newValues: { ...outcome.afterValues, fitness: updatedFitVal },
           trainingOutcome: outcome.outcome,
           success: outcome.delta > 0,
           progressionAmount: outcome.delta,
@@ -660,18 +767,23 @@ export async function applyTrainingSession(params: {
           category: sel.category,
           programme: outcome.programme.id,
           programmeLabel: outcome.programme.label,
+          method: outcome.method,
+          difficulty: outcome.difficulty,
           bonusSkill: outcome.programme.bonusSkill,
+          targetAttributes: [...outcome.programme.targetAttributes],
+          beforeValues: outcome.beforeValues,
+          afterValues: outcome.afterValues,
           intensity: outcome.intensity,
           outcome: outcome.outcome,
           previousValue: outcome.previousValue,
           newValue: outcome.newValue,
           attributeDelta: outcome.delta,
           previousForm: sp.form,
-          updatedForm: sp.form,
-          formDelta: 0,
+          updatedForm: updatedFormVal,
+          formDelta: updatedFormVal - sp.form,
           workloadBefore: sp.workload ?? 0,
           workloadAfter: outcome.newWorkload,
-          fitnessAfter: outcome.newFitness,
+          fitnessAfter: updatedFitVal,
           effectiveness: outcome.effectiveness,
           resultLabel: getOutcomeResultLabel(outcome.outcome),
           message: outcome.message,
@@ -757,11 +869,17 @@ export async function runAITrainingForFixture(
 
   const selections: TrainingSelectionInput[] = [];
 
-  for (const { p } of batters) {
+  for (const { sp, p } of batters) {
     const intel = getPlayerIntelligence(p.externalPlayerId) || getPlayerIntelligence(p.id);
+    const eligibleBat = getEligibleProgrammesForPlayer({
+      role: p.role,
+      bowlingStyle: p.bowlingStyle,
+      battingRating: sp.battingRating ?? p.battingRating,
+      bowlingRating: sp.bowlingRating ?? p.bowlingRating,
+    }).filter((pr) => pr.category === 'batting');
     let prog = pitch === 'spin-friendly' ? 'spin_practice' : pitch === 'pace-friendly' ? 'pace_practice' : 'batting_technique';
-    if (intel) {
-      const matched = BATTING_PROGRAMMES.find(
+    if (intel && eligibleBat.length > 0) {
+      const matched = eligibleBat.find(
         (pr) =>
           pr.synergyTraits.includes(intel.primaryTrait) ||
           (pr.targetWeakness && intel.weakness.toLowerCase().includes(pr.targetWeakness.toLowerCase()))
@@ -771,11 +889,21 @@ export async function runAITrainingForFixture(
     selections.push({ playerId: p.id, category: 'batting', programme: prog });
   }
 
-  for (const { p } of bowlers) {
+  for (const { sp, p } of bowlers) {
     const intel = getPlayerIntelligence(p.externalPlayerId) || getPlayerIntelligence(p.id);
+    const eligibleBowl = getEligibleProgrammesForPlayer({
+      role: p.role,
+      bowlingStyle: p.bowlingStyle,
+      battingRating: sp.battingRating ?? p.battingRating,
+      bowlingRating: sp.bowlingRating ?? p.bowlingRating,
+    }).filter((pr) => pr.category === 'bowling');
+    if (eligibleBowl.length === 0) continue;
     let prog = p.role === 'Spin Bowler' ? 'spin_control' : 'line_length';
+    if (!eligibleBowl.some((e) => e.id === prog)) {
+      prog = eligibleBowl[0].id;
+    }
     if (intel) {
-      const matched = BOWLING_PROGRAMMES.find(
+      const matched = eligibleBowl.find(
         (pr) =>
           pr.synergyTraits.includes(intel.primaryTrait) ||
           (pr.targetWeakness && intel.weakness.toLowerCase().includes(pr.targetWeakness.toLowerCase()))

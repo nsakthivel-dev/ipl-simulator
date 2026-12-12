@@ -182,6 +182,7 @@ ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS batting_rating INTEGER;
 ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS bowling_rating INTEGER;
 ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS fielding_rating INTEGER;
 ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS morale INTEGER NOT NULL DEFAULT 75;
+ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS original_attributes JSONB;
 ALTER TABLE squad_players ADD COLUMN IF NOT EXISTS instance_attributes JSONB;
 CREATE INDEX IF NOT EXISTS idx_squad_players_league_player ON squad_players(league_id, player_id);
 
@@ -650,6 +651,10 @@ SET instance_attributes = jsonb_build_object(
 FROM player_attributes pa
 WHERE sp.player_id = pa.player_id
   AND sp.instance_attributes IS NULL;
+
+UPDATE squad_players sp
+SET original_attributes = COALESCE(sp.original_attributes, sp.instance_attributes)
+WHERE sp.original_attributes IS NULL AND sp.instance_attributes IS NOT NULL;
 
 ALTER TABLE player_season_stats ADD COLUMN IF NOT EXISTS caught_and_bowled INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE player_season_stats ADD COLUMN IF NOT EXISTS stumpings INTEGER NOT NULL DEFAULT 0;

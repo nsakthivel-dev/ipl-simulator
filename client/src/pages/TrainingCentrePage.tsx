@@ -10,13 +10,20 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import {
-  BATTING_PROGRAMMES,
-  BOWLING_PROGRAMMES,
+  ALL_TRAINING_PROGRAMMES,
   MAX_TRAINING_BATTERS,
   MAX_TRAINING_BOWLERS,
+  TRAINING_DIFFICULTIES,
+  TRAINING_METHODS,
+  classifyPlayerTrainingProfile,
+  getEligibleProgrammesForPlayer,
+  getPlayerTrainingRecommendations,
   getPrimaryTrainingCategory,
+  mapDifficultyToIntensity,
   type TrainingCategory,
+  type TrainingDifficulty,
   type TrainingIntensity,
+  type TrainingMethod,
   type TrainingOutcomeTier,
 } from '@shared/formAndTraining';
 import { FRANCHISE_BY_ID } from '@shared/franchises';
@@ -34,8 +41,18 @@ export function TrainingCentrePage() {
   const [data, setData] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [roleFilter, setRoleFilter] = useState<RoleFilter>('ALL');
+  const [focusedPlayerId, setFocusedPlayerId] = useState<string | null>(null);
   const [selections, setSelections] = useState<
-    Record<string, { category: TrainingCategory; programme: string; intensity: TrainingIntensity }>
+    Record<
+      string,
+      {
+        category: TrainingCategory;
+        programme: string;
+        intensity: TrainingIntensity;
+        difficulty: TrainingDifficulty;
+        method: TrainingMethod;
+      }
+    >
   >({});
   const [confirming, setConfirming] = useState(false);
   const [simulating, setSimulating] = useState(false);
@@ -81,9 +98,14 @@ export function TrainingCentrePage() {
   const isConfirmed = currentSession?.status === 'CONFIRMED';
 
   const togglePlayer = (p: PlayerSummary) => {
+    setFocusedPlayerId(p.id);
     if (!data?.available || currentSession) return;
     setError('');
-    const category = getPrimaryTrainingCategory(p.role, p.battingRating, p.bowlingRating);
+    const recs = getPlayerTrainingRecommendations(p);
+    const topRec = recs[0];
+    const eligible = getEligibleProgrammesForPlayer(p);
+    const defaultProg = topRec?.programme || eligible[0];
+    const category: TrainingCategory = defaultProg?.category || getPrimaryTrainingCategory(p.role, p.battingRating, p.bowlingRating);
     setSelections((prev) => {
       if (prev[p.id]) {
         const next = { ...prev };
@@ -91,32 +113,99 @@ export function TrainingCentrePage() {
         return next;
       }
       const count = Object.values(prev).filter((v) => v.category === category).length;
-      const limit = category === 'batting' ? MAX_TRAINING_BATTERS : MAX_TRAINING_BOWLERS;
+      const limit = category === 'batting' ? MAX_TRAINING_BATTERS : category === 'bowling' ? MAX_TRAINING_BOWLERS : 4;
       if (count >= limit) {
-        setError(
-          `Maximum ${limit} ${category === 'batting' ? 'batters' : 'bowlers'} allowed per session.`
-        );
+        setError(`Maximum ${limit} players allowed for ${category} training per session.`);
         return prev;
       }
-      const defaultProg =
-        category === 'batting' ? BATTING_PROGRAMMES[0].id : BOWLING_PROGRAMMES[0].id;
-      return { ...prev, [p.id]: { category, programme: defaultProg, intensity: 'standard' } };
+      const diff = topRec?.recommendedDifficulty ?? 'intermediate';
+      return {
+        ...prev,
+        [p.id]: {
+          category,
+          programme: defaultProg.id,
+          intensity: mapDifficultyToIntensity(diff),
+          difficulty: diff,
+          method: topRec?.recommendedMethod ?? defaultProg.defaultMethod,
+        },
+      };
+    });
+  };
+
+  const applyRecommendation = (
+    p: PlayerSummary,
+    rec: ReturnType<typeof getPlayerTrainingRecommendations>[number]
+  ) => {
+    if (!data?.available || currentSession) return;
+    setError('');
+    setFocusedPlayerId(p.id);
+    setSelections((prev) => ({
+      ...prev,
+      [p.id]: {
+        category: rec.programme.category,
+        programme: rec.programme.id,
+        intensity: mapDifficultyToIntensity(rec.recommendedDifficulty),
+        difficulty: rec.recommendedDifficulty,
+        method: rec.recommendedMethod,
+      },
+    }));
+  };
+
+  const changeCategory = (p: PlayerSummary, category: TrainingCategory) => {
+    const eligible = getEligibleProgrammesForPlayer(p).filter((pr) => pr.category === category);
+    if (eligible.length === 0) return;
+    const first = eligible[0];
+    setSelections((prev) => {
+      const existing = prev[p.id];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [p.id]: {
+          ...existing,
+          category,
+          programme: first.id,
+          method: first.defaultMethod,
+        },
+      };
     });
   };
 
   const changeProgramme = (playerId: string, programme: string) => {
+    const progDef = ALL_TRAINING_PROGRAMMES.find((pr) => pr.id === programme);
     setSelections((prev) => {
       const existing = prev[playerId];
       if (!existing) return prev;
-      return { ...prev, [playerId]: { ...existing, programme } };
+      return {
+        ...prev,
+        [playerId]: {
+          ...existing,
+          programme,
+          ...(progDef ? { method: progDef.defaultMethod } : {}),
+        },
+      };
     });
   };
 
-  const changeIntensity = (playerId: string, intensity: TrainingIntensity) => {
+  const changeDifficulty = (playerId: string, difficulty: TrainingDifficulty) => {
     setSelections((prev) => {
       const existing = prev[playerId];
       if (!existing) return prev;
-      return { ...prev, [playerId]: { ...existing, intensity } };
+      return {
+        ...prev,
+        [playerId]: {
+          ...existing,
+          difficulty,
+          intensity: mapDifficultyToIntensity(difficulty),
+        },
+      };
+    });
+  };
+
+  const changeMethod = (playerId: string, method: TrainingMethod) => {
+    setSelections((prev) => {
+      const existing = prev[playerId];
+      if (!existing) return prev;
+      return { ...prev, [playerId]: { ...existing, method } };
     });
   };
 
@@ -130,6 +219,8 @@ export function TrainingCentrePage() {
         category: v.category,
         programme: v.programme,
         intensity: v.intensity,
+        difficulty: v.difficulty,
+        method: v.method,
       }));
       await apiFetch(`/api/leagues/${leagueId}/training/confirm`, {
         method: 'POST',
@@ -316,22 +407,43 @@ export function TrainingCentrePage() {
                       </span>
                     </div>
 
-                    <div className="flex items-center justify-between text-xs bg-slate-900/90 rounded-lg px-2.5 py-1.5 tabular-nums">
-                      <span className="text-slate-400 capitalize">{sel.bonusSkill}</span>
-                      <span className="font-black text-white">
-                        {sel.previousValue ?? '—'} → {sel.newValue ?? '—'}{' '}
-                        <span
-                          className={
-                            delta > 0
-                              ? 'text-emerald-400'
-                              : delta < 0
-                              ? 'text-rose-400'
-                              : 'text-slate-400'
-                          }
-                        >
-                          ({deltaLabel})
-                        </span>
-                      </span>
+                    <div className="bg-slate-900/90 rounded-lg px-2.5 py-1.5 space-y-1 tabular-nums text-xs">
+                      {sel.beforeValues && sel.afterValues ? (
+                        Object.keys(sel.beforeValues).map((attrKey) => {
+                          const prevV = sel.beforeValues[attrKey];
+                          const nextV = sel.afterValues[attrKey] ?? prevV;
+                          const dVal = nextV - prevV;
+                          return (
+                            <div key={attrKey} className="flex items-center justify-between">
+                              <span className="text-slate-400">{attrKey}</span>
+                              <span className="font-black text-white">
+                                {prevV} → {nextV}{' '}
+                                <span className={dVal > 0 ? 'text-emerald-400' : dVal < 0 ? 'text-rose-400' : 'text-slate-400'}>
+                                  ({dVal > 0 ? `+${dVal}` : dVal})
+                                </span>
+                              </span>
+                            </div>
+                          );
+                        })
+                      ) : (
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-400 capitalize">{sel.bonusSkill}</span>
+                          <span className="font-black text-white">
+                            {sel.previousValue ?? '—'} → {sel.newValue ?? '—'}{' '}
+                            <span
+                              className={
+                                delta > 0
+                                  ? 'text-emerald-400'
+                                  : delta < 0
+                                  ? 'text-rose-400'
+                                  : 'text-slate-400'
+                              }
+                            >
+                              ({deltaLabel})
+                            </span>
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
@@ -475,24 +587,141 @@ export function TrainingCentrePage() {
                   </div>
                 </div>
 
+                {/* Focused Player Recommendations & League Training History */}
+                {(() => {
+                  const focusedPlayer =
+                    squad.find((sp) => sp.id === focusedPlayerId) || filteredSquad[0] || squad[0];
+                  if (!focusedPlayer) return null;
+                  const profile = classifyPlayerTrainingProfile(focusedPlayer);
+                  const recs = getPlayerTrainingRecommendations(focusedPlayer);
+                  const history = focusedPlayer.trainingHistory || [];
+                  return (
+                    <div className="bg-[#111622] border border-slate-800 rounded-2xl p-5 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                        <div>
+                          <div className="text-xs font-extrabold uppercase tracking-wider text-amber-400">
+                            Player Training Intelligence • {focusedPlayer.name}
+                          </div>
+                          <div className="text-xs text-slate-400 mt-0.5">
+                            {profile.trainingRole} • Bowling Style: <span className="text-slate-200">{focusedPlayer.bowlingStyle}</span> • OVR {focusedPlayer.overallRating}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-2 text-[11px] tabular-nums">
+                          <span className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300">Tech {focusedPlayer.attributes.battingTechnique}</span>
+                          <span className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300">Pow {focusedPlayer.attributes.power}</span>
+                          <span className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300">Fin {focusedPlayer.attributes.finishingAbility}</span>
+                          {profile.canPaceTraining && (
+                            <>
+                              <span className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300">Pace {focusedPlayer.attributes.pace}</span>
+                              <span className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300">Yorker {focusedPlayer.attributes.yorkerSkill}</span>
+                            </>
+                          )}
+                          {profile.canSpinTraining && (
+                            <>
+                              <span className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300">Spin {focusedPlayer.attributes.spin}</span>
+                              <span className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300">Ctrl {focusedPlayer.attributes.control}</span>
+                            </>
+                          )}
+                          <span className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300">Catch {focusedPlayer.attributes.catching}</span>
+                        </div>
+                      </div>
+
+                      <div className="grid md:grid-cols-2 gap-4">
+                        <div className="space-y-2">
+                          <div className="text-xs font-extrabold uppercase tracking-wider text-slate-300">
+                            Recommended Drills
+                          </div>
+                          <div className="space-y-2">
+                            {recs.slice(0, 3).map((rec) => (
+                              <div
+                                key={rec.programme.id}
+                                className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 flex items-start justify-between gap-3"
+                              >
+                                <div className="min-w-0 space-y-1">
+                                  <div className="text-xs font-bold text-white">
+                                    {rec.programme.label}{' '}
+                                    <span className="text-[10px] text-amber-400 uppercase ml-1">
+                                      ({rec.recommendedDifficulty} • {rec.expectedRange})
+                                    </span>
+                                  </div>
+                                  <div className="text-[11px] text-slate-400">{rec.reason}</div>
+                                  <div className="text-[10px] text-sky-300">
+                                    Targets: {rec.targetAttributes.join(', ')} • Method: {rec.recommendedMethod}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => applyRecommendation(focusedPlayer, rec)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-extrabold shrink-0"
+                                >
+                                  Apply
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          <div className="text-xs font-extrabold uppercase tracking-wider text-slate-300">
+                            League Training History ({history.length})
+                          </div>
+                          {history.length === 0 ? (
+                            <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-400">
+                              No completed training sessions for {focusedPlayer.name} in this league yet.
+                            </div>
+                          ) : (
+                            <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                              {history.slice(0, 6).map((h, i) => (
+                                <div
+                                  key={`${h.sessionId}-${i}`}
+                                  className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] flex items-center justify-between gap-2"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-slate-200 truncate">
+                                      {h.programmeLabel} {h.method ? `• ${h.method}` : ''} ({h.difficulty || h.intensity})
+                                    </div>
+                                    <div className="text-slate-400 truncate">{h.message}</div>
+                                  </div>
+                                  <span className={`font-black tabular-nums shrink-0 ${h.delta > 0 ? 'text-emerald-400' : h.delta < 0 ? 'text-rose-400' : 'text-slate-400'}`}>
+                                    {h.previousValue} → {h.newValue}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {/* Squad Selection Grid */}
                 <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
                   {filteredSquad.map((p) => {
-                    const category = getPrimaryTrainingCategory(p.role, p.battingRating, p.bowlingRating);
-                    const programmes = category === 'batting' ? BATTING_PROGRAMMES : BOWLING_PROGRAMMES;
+                    const profile = classifyPlayerTrainingProfile(p);
+                    const eligibleProgs = getEligibleProgrammesForPlayer(p);
+                    const availableCategories = Array.from(new Set(eligibleProgs.map((pr) => pr.category)));
                     const sel = selections[p.id];
+                    const activeCat = sel?.category ?? getPrimaryTrainingCategory(p.role, p.battingRating, p.bowlingRating);
+                    const programmes = eligibleProgs.filter((pr) => pr.category === activeCat);
+                    const activeProgDef = eligibleProgs.find((pr) => pr.id === sel?.programme) || programmes[0];
                     const intel = getPlayerIntelligence(p.id);
                     const wl = p.workload ?? 0;
 
                     return (
                       <div
                         key={p.id}
-                        className={`bg-[#111622] border rounded-xl p-4 flex flex-col justify-between gap-3 transition-colors ${
+                        onClick={() => setFocusedPlayerId(p.id)}
+                        className={`bg-[#111622] border rounded-xl p-4 flex flex-col justify-between gap-3 transition-colors cursor-pointer ${
                           sel
-                            ? category === 'batting'
+                            ? activeCat === 'batting'
                               ? 'border-sky-500/60 bg-sky-500/5'
-                              : 'border-emerald-500/60 bg-emerald-500/5'
-                            : 'border-slate-800'
+                              : activeCat === 'bowling'
+                                ? 'border-emerald-500/60 bg-emerald-500/5'
+                                : 'border-amber-500/60 bg-amber-500/5'
+                            : focusedPlayerId === p.id
+                              ? 'border-amber-500/40'
+                              : 'border-slate-800'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-3">
@@ -509,9 +738,9 @@ export function TrainingCentrePage() {
                                 <span className="text-amber-400 text-xs font-black">OVR {p.overallRating}</span>
                               </div>
                               <div className="text-[11px] text-slate-400 truncate">
-                                {p.role} •{' '}
-                                <span className={category === 'batting' ? 'text-sky-400' : 'text-emerald-400'}>
-                                  {category === 'batting' ? 'Batting Slot' : 'Bowling Slot'}
+                                {profile.trainingRole} •{' '}
+                                <span className={activeCat === 'batting' ? 'text-sky-400' : activeCat === 'bowling' ? 'text-emerald-400' : 'text-amber-400'}>
+                                  {p.bowlingStyle !== 'None' ? p.bowlingStyle : activeCat}
                                 </span>
                               </div>
                             </div>
@@ -519,12 +748,13 @@ export function TrainingCentrePage() {
 
                           <button
                             type="button"
-                            onClick={() => togglePlayer(p)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              togglePlayer(p);
+                            }}
                             className={`px-3 py-1.5 rounded-lg text-xs font-extrabold shrink-0 ${
                               sel
-                                ? category === 'batting'
-                                  ? 'bg-sky-500 text-slate-950'
-                                  : 'bg-emerald-500 text-slate-950'
+                                ? 'bg-amber-500 text-slate-950'
                                 : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
                             }`}
                           >
@@ -551,10 +781,26 @@ export function TrainingCentrePage() {
                         )}
 
                         {sel && (
-                          <div className="pt-2 border-t border-slate-800/80 space-y-2">
+                          <div className="pt-2 border-t border-slate-800/80 space-y-2" onClick={(e) => e.stopPropagation()}>
+                            <div className="flex flex-wrap gap-1">
+                              {availableCategories.map((cat) => (
+                                <button
+                                  key={cat}
+                                  type="button"
+                                  onClick={() => changeCategory(p, cat)}
+                                  className={`px-2 py-1 rounded text-[10px] font-bold uppercase border ${
+                                    sel.category === cat
+                                      ? 'bg-sky-500 text-slate-950 border-sky-500'
+                                      : 'bg-slate-950 text-slate-300 border-slate-800'
+                                  }`}
+                                >
+                                  {cat}
+                                </button>
+                              ))}
+                            </div>
                             <div className="space-y-1">
                               <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                                Assigned Programme
+                                Drill ({activeProgDef?.targetAttributes.join(', ')})
                               </label>
                               <select
                                 value={sel.programme}
@@ -563,28 +809,44 @@ export function TrainingCentrePage() {
                               >
                                 {programmes.map((pr) => (
                                   <option key={pr.id} value={pr.id}>
-                                    {pr.label} — {pr.description}
+                                    {pr.label} ({pr.targetAttributes.join(', ')})
                                   </option>
                                 ))}
                               </select>
                             </div>
                             <div className="space-y-1">
                               <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                                Training Intensity
+                                Training Method
                               </label>
-                              <div className="grid grid-cols-3 gap-1">
-                                {(['light', 'standard', 'intensive'] as const).map((level) => (
+                              <select
+                                value={sel.method}
+                                onChange={(e) => changeMethod(p.id, e.target.value as TrainingMethod)}
+                                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                              >
+                                {(activeProgDef?.allowedMethods ?? TRAINING_METHODS).map((m) => (
+                                  <option key={m} value={m}>
+                                    {m}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="space-y-1">
+                              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                Difficulty
+                              </label>
+                              <div className="grid grid-cols-4 gap-1">
+                                {TRAINING_DIFFICULTIES.map((diff) => (
                                   <button
-                                    key={level}
+                                    key={diff.id}
                                     type="button"
-                                    onClick={() => changeIntensity(p.id, level)}
-                                    className={`px-2 py-1 rounded text-[11px] font-bold capitalize border ${
-                                      sel.intensity === level
+                                    onClick={() => changeDifficulty(p.id, diff.id)}
+                                    className={`px-1.5 py-1 rounded text-[10px] font-bold capitalize border ${
+                                      sel.difficulty === diff.id
                                         ? 'bg-amber-500 text-slate-950 border-amber-500'
                                         : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
                                     }`}
                                   >
-                                    {level}
+                                    {diff.label}
                                   </button>
                                 ))}
                               </div>

@@ -732,9 +732,22 @@ leaguesRouter.post('/:leagueId/training/confirm', requireAuth, async (req, res) 
     selections: z.array(
       z.object({
         playerId: z.string().min(1),
-        category: z.enum(['batting', 'bowling']),
+        category: z.enum(['batting', 'bowling', 'fielding', 'fitness']),
         programme: z.string().min(1),
         intensity: z.enum(['light', 'standard', 'intensive']).optional(),
+        difficulty: z.enum(['basic', 'intermediate', 'advanced', 'elite']).optional(),
+        method: z
+          .enum([
+            'Practice Nets',
+            'Bowling Machine',
+            'Target Challenge',
+            'Skill Challenge',
+            'Match Simulation',
+            'Pressure Simulation',
+            'Fitness Session',
+            'Video & Tactical Analysis',
+          ])
+          .optional(),
       })
     ),
   });
@@ -799,9 +812,22 @@ leaguesRouter.post('/:leagueId/fixtures/:fixtureId/training', requireAuth, async
     selections: z.array(
       z.object({
         playerId: z.string().min(1),
-        category: z.enum(['batting', 'bowling']),
+        category: z.enum(['batting', 'bowling', 'fielding', 'fitness']),
         programme: z.string().min(1),
         intensity: z.enum(['light', 'standard', 'intensive']).optional(),
+        difficulty: z.enum(['basic', 'intermediate', 'advanced', 'elite']).optional(),
+        method: z
+          .enum([
+            'Practice Nets',
+            'Bowling Machine',
+            'Target Challenge',
+            'Skill Challenge',
+            'Match Simulation',
+            'Pressure Simulation',
+            'Fitness Session',
+            'Video & Tactical Analysis',
+          ])
+          .optional(),
       })
     ),
   });

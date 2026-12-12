@@ -672,6 +672,7 @@ export async function launchLeagueFromAuction(
           bowlingRating: p.bowlingRating,
           fieldingRating: p.fieldingRating,
           morale: 75,
+          originalAttributes: { ...attrSnapshot },
           instanceAttributes: attrSnapshot,
           inPlayingXI: xiSet.has(p.id),
           battingOrder: orderIdx >= 0 ? orderIdx + 1 : 99,

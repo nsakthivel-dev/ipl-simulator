@@ -213,6 +213,7 @@ export const squadPlayers = pgTable(
     bowlingRating: integer('bowling_rating'),
     fieldingRating: integer('fielding_rating'),
     morale: integer('morale').notNull().default(75),
+    originalAttributes: jsonb('original_attributes').$type<Record<string, number>>(),
     instanceAttributes: jsonb('instance_attributes').$type<Record<string, number>>(),
     inPlayingXI: boolean('in_playing_xi').notNull().default(false),
     battingOrder: integer('batting_order').notNull().default(99),
@@ -232,7 +233,7 @@ export const squadPlayers = pgTable(
       .notNull()
       .default([]),
     trainingFocus: jsonb('training_focus')
-      .$type<{ fixtureId: string; category: 'batting' | 'bowling'; programme: string; programmeLabel: string; bonusSkill: string; effectiveness: number } | null>(),
+      .$type<{ fixtureId: string; category: 'batting' | 'bowling' | 'fielding' | 'fitness'; programme: string; programmeLabel: string; bonusSkill: string; effectiveness: number } | null>(),
     confidence: integer('confidence').notNull().default(75),
     injuredUntilMatch: integer('injured_until_match').notNull().default(0),
     injuryDescription: text('injury_description'),
@@ -255,12 +256,17 @@ export const trainingSessions = pgTable(
         Array<{
           playerId: string;
           playerName?: string;
-          category: 'batting' | 'bowling';
+          category: 'batting' | 'bowling' | 'fielding' | 'fitness';
           programme: string;
           programmeLabel?: string;
+          method?: string;
+          difficulty?: string;
           intensity?: 'light' | 'standard' | 'intensive';
           outcome?: 'excellent' | 'improvement' | 'no_change' | 'setback';
           bonusSkill?: string;
+          targetAttributes?: string[];
+          beforeValues?: Record<string, number>;
+          afterValues?: Record<string, number>;
           previousValue?: number;
           newValue?: number;
           attributeDelta?: number;
