@@ -237,12 +237,12 @@ export function selectAIDeliveryTactics(params: {
     // Batter weakness & matchup
     if (strikerWeak.includes('yorker') && v.family === 'yorker') w *= 1.55;
     if (strikerWeak.includes('short ball') && v.family === 'bouncer') w *= 1.55;
-    if (strikerWeak.includes('swing') && v.family === 'swing') w *= 1.45;
+    if ((strikerWeak.includes('swing') || strikerWeak.includes('moving ball')) && (v.family === 'swing' || v.family === 'seam')) w *= 1.45;
     if ((strikerWeak.includes('googly') || strikerWeak.includes('spin')) && (v.id === 'googly' || v.id === 'wrong_un' || v.id === 'doosra' || v.id === 'carrom_ball')) {
       w *= 1.6;
     }
     if (strikerSec.includes('yorker hitter') && v.family === 'yorker') w *= 0.72;
-    if ((strikerSec.includes('pull-shot') || strikerSec.includes('short-ball')) && v.family === 'bouncer') w *= 0.65;
+    if ((strikerPri.includes('pull shot') || strikerSec.includes('pull-shot') || strikerSec.includes('short-ball')) && v.family === 'bouncer') w *= 0.65;
 
     // Pressure adaptation
     if (requiredRunRate && requiredRunRate > 10.5 && (v.family === 'slower' || v.family === 'yorker' || v.family === 'spin_variation')) {

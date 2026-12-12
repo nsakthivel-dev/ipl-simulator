@@ -20,6 +20,7 @@ import type {
 import { DEFAULT_COMPETITION_RULES } from '../../shared/types.js';
 import { FRANCHISE_BY_ID } from '../../shared/franchises.js';
 import { getFormSkillMultiplier } from '../../shared/formAndTraining.js';
+import { getPlayerIntelligence } from '../../shared/playerIntelligence.js';
 import { evaluatePlayerOfTheMatch } from '../../shared/playerOfTheMatch.js';
 import { SeededRNG } from './rng.js';
 import { evaluateConditionMultipliers } from './conditions.js';
@@ -471,7 +472,18 @@ export function simulateNextBall(
 
   const teamBatApp = batTactics.battingApproach[phase];
   const batterApp = batTactics.batterApproaches[striker.id] || 'Balanced';
-  const batMods = getApproachModifiers(teamBatApp, batterApp);
+  const baseBatMods = getApproachModifiers(teamBatApp, batterApp);
+  const strikerIntel = getPlayerIntelligence(striker.id);
+  const strikerPri = (strikerIntel?.primaryTrait || '').toLowerCase();
+  const strikerSec = (strikerIntel?.secondaryTrait || '').toLowerCase();
+  const batMods = { ...baseBatMods };
+  if (phase === 'middle' && (strikerPri.includes('middle-over controller') || strikerSec.includes('middle-over controller'))) {
+    batMods.wicketMod = Math.min(batMods.wicketMod, 1.0);
+    batMods.boundaryMod = Math.min(batMods.boundaryMod, 1.05);
+    batMods.runMod = Math.max(batMods.runMod, 1.06);
+  } else if (phase === 'death' && (strikerPri.includes('death-over finisher') || strikerPri.includes('death-over finishing')) && teamBatApp !== 'Defensive') {
+    batMods.boundaryMod = Math.max(batMods.boundaryMod, 1.24);
+  }
 
   const bowlPlan = bowlTactics.bowlingPlan[phase];
   const bowlMods = getBowlingPlanModifiers(bowlPlan, bowlTactics.deliveryStrategy, bowler);
@@ -614,6 +626,9 @@ export function simulateNextBall(
     fieldPositions: fieldValidation.positions,
     rng,
   });
+  const ballsFacedByStriker = nextState.recentDeliveries.filter(
+    (d) => d.inningsNumber === innings.inningsNumber && d.strikerId === striker.id
+  ).length;
   const shotSpec = selectBatterShot({
     striker,
     delivery: deliverySpec,
@@ -623,6 +638,7 @@ export function simulateNextBall(
     batterApproach: batterApp,
     requiredRunRate: rrrVal,
     wickets: innings.wickets,
+    ballsFacedByStriker,
     rng,
   });
   const executedShot = executeBatterShot({
@@ -695,9 +711,10 @@ export function simulateNextBall(
         fieldImpact.boundarySuppression
     )
   );
+  const dotStrikeScale = Math.max(0.75, Math.min(1.30, 2 - matchup.dotMod));
   const pThree = 0.009 * (striker.attributes.runningBetweenWickets / 75);
-  const pTwo = 0.075 * fieldImpact.singleGapFactor * (striker.attributes.runningBetweenWickets / 75);
-  const pOne = Math.min(0.44, 0.34 * batMods.runMod * fieldImpact.singleGapFactor);
+  const pTwo = 0.075 * fieldImpact.singleGapFactor * (striker.attributes.runningBetweenWickets / 75) * dotStrikeScale;
+  const pOne = Math.min(0.46, 0.34 * batMods.runMod * fieldImpact.singleGapFactor * dotStrikeScale);
   const pLegBye = 0.016;
   const pBye = 0.006;
 

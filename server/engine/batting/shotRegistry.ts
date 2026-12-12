@@ -44,13 +44,15 @@ export function selectBatterShot(params: {
   batterApproach: BatterApproach;
   requiredRunRate: number | null;
   wickets: number;
+  ballsFacedByStriker?: number;
   rng: SeededRNG;
 }): ShotSpec {
-  const { striker, delivery, isFullToss, phase, teamApproach, batterApproach, requiredRunRate, wickets, rng } = params;
+  const { striker, delivery, isFullToss, phase, teamApproach, batterApproach, requiredRunRate, wickets, ballsFacedByStriker, rng } = params;
   const effectiveLength = isFullToss ? 'full' : delivery.length;
   const intel = getPlayerIntelligence(striker.id);
   const pri = (intel?.primaryTrait || '').toLowerCase();
   const sec = (intel?.secondaryTrait || '').toLowerCase();
+  const weak = (intel?.weakness || '').toLowerCase();
 
   const aggressive =
     teamApproach === 'Very Aggressive' ||
@@ -72,7 +74,7 @@ export function selectBatterShot(params: {
     if (s.risk >= 0.5) w *= aggressive ? 1.85 : cautious ? 0.35 : 0.9;
     if (s.risk <= 0.15) w *= cautious ? 1.9 : aggressive ? 0.3 : 0.85;
     if (delivery.category === 'spin' && (s.id === 'sweep' || s.id === 'reverse_sweep' || s.id === 'paddle_sweep')) {
-      w *= pri.includes('spin') || pri.includes('360') ? 1.8 : 1.25;
+      w *= sec.includes('sweep') ? 1.9 : pri.includes('spin') || pri.includes('360') ? 1.8 : 1.25;
     }
     if (delivery.category === 'pace' && (s.id === 'sweep' || s.id === 'reverse_sweep')) {
       w *= 0.2;
@@ -80,8 +82,28 @@ export function selectBatterShot(params: {
     if (delivery.line === 'outside_off' && s.zone === 'off') w *= 1.6;
     if (delivery.line === 'leg_stump' && s.zone === 'leg') w *= 1.6;
     if (sec.includes('cover-drive') && s.id === 'cover_drive') w *= 1.5;
-    if (sec.includes('pull-shot') && (s.id === 'pull' || s.id === 'lofted_pull')) w *= 1.5;
+    if ((pri.includes('pull shot') || sec.includes('pull-shot')) && (s.id === 'pull' || s.id === 'lofted_pull' || s.id === 'hook')) w *= 1.65;
     if (pri.includes('360') && (s.id === 'ramp' || s.id === 'scoop' || s.id === 'reverse_sweep')) w *= 1.6;
+    if (phase === 'death' && (pri.includes('death-over finisher') || pri.includes('death-over finishing')) && wickets < 8) {
+      if (s.risk >= 0.40 || s.powerScale >= 1.1) w *= 1.55;
+      if (s.risk <= 0.15) w *= 0.45;
+    }
+    if (phase === 'middle' && (pri.includes('middle-over controller') || sec.includes('middle-over controller'))) {
+      if ((requiredRunRate === null || requiredRunRate <= 11.5) && teamApproach !== 'Very Aggressive') {
+        if (s.risk >= 0.50) w *= 0.52;
+        if (s.risk >= 0.18 && s.risk <= 0.38) w *= 1.45;
+        if (s.risk <= 0.15) w *= 1.25;
+      }
+    }
+    if (
+      delivery.category === 'spin' &&
+      weak.includes('slow starter') &&
+      weak.includes('spin') &&
+      (phase === 'powerplay' || (ballsFacedByStriker ?? 0) < 12)
+    ) {
+      if (s.risk >= 0.48) w *= 0.50;
+      if (s.risk <= 0.15) w *= 1.55;
+    }
     return w;
   });
 
@@ -108,10 +130,11 @@ export function executeBatterShot(params: {
 }): ExecutedShot {
   const { striker, shot, deliveryExec, rng } = params;
   const tech = (striker.attributes.battingTechnique + striker.attributes.timing) / 155;
-  const decisionQuality = Math.max(0.55, Math.min(1.2, striker.attributes.composure / 78 + (rng.next() - 0.5) * 0.2));
+  const formDelta = ((striker.form ?? 70) - 70) / 220;
+  const decisionQuality = Math.max(0.55, Math.min(1.25, striker.attributes.composure / 78 + formDelta * 0.7 + (rng.next() - 0.5) * 0.2));
   const timingQuality = Math.max(
     0.42,
-    Math.min(1.3, tech * 0.95 - shot.risk * 0.18 - (deliveryExec - 0.9) * 0.25 + (rng.next() - 0.5) * 0.3)
+    Math.min(1.32, tech * 0.95 + formDelta - shot.risk * 0.18 - (deliveryExec - 0.9) * 0.25 + (rng.next() - 0.5) * 0.3)
   );
   return {
     shot,

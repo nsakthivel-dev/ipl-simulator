@@ -35,6 +35,8 @@ const PRIMARY_SPECS: Omit<TraitEffectSpec, 'id' | 'category'>[] = [
   { name: '360-Degree Shot-Maker', phases: ['middle', 'death'], boundaryMod: 0.11, dotMod: -0.07, execMod: 0.06 },
   { name: 'Left-Hand Matchup Batter', triggerBowlerTypes: ['spin'], boundaryMod: 0.07, dotMod: -0.04, execMod: 0.03 },
   { name: 'Counterattacking Batter', boundaryMod: 0.10, wicketRiskMod: 0.04, execMod: 0.04 },
+  { name: 'Pull Shot Dominator', triggerBowlerTypes: ['pace'], triggerDeliveryFamilies: ['bouncer', 'pace_stock', 'seam'], boundaryMod: 0.10, dotMod: -0.05, wicketRiskMod: -0.03, execMod: 0.05 },
+  { name: 'Powerplay Enforcer', phases: ['powerplay'], boundaryMod: 0.13, dotMod: -0.06, wicketRiskMod: 0.02, execMod: 0.05 },
   { name: 'Explosive Opening Keeper', phases: ['powerplay'], boundaryMod: 0.11, wicketRiskMod: 0.04, execMod: 0.04 },
   { name: 'Powerplay Keeper-Batter', phases: ['powerplay'], boundaryMod: 0.08, execMod: 0.03 },
   { name: 'Middle-Order Keeper-Batter', phases: ['middle'], dotMod: -0.05, wicketRiskMod: -0.05, execMod: 0.04 },
@@ -87,6 +89,9 @@ const SECONDARY_SPECS: Omit<TraitEffectSpec, 'id' | 'category'>[] = [
   { name: 'Powerplay Pinch Hitting', phases: ['powerplay'], boundaryMod: 0.06 },
   { name: 'Left-Arm Angle Variation', triggerBowlerTypes: ['pace'], execMod: 0.03, wicketRiskMod: 0.03 },
   { name: 'Stump-to-Stump Accuracy', dotMod: 0.05, wicketRiskMod: 0.03, execMod: 0.03 },
+  { name: 'Middle-Over Controller', phases: ['middle'], dotMod: -0.09, wicketRiskMod: -0.08, execMod: 0.05 },
+  { name: 'Pressure Performer', boundaryMod: 0.05, dotMod: -0.04, wicketRiskMod: -0.04, execMod: 0.04 },
+  { name: 'Spin-Sweeper', triggerBowlerTypes: ['spin'], boundaryMod: 0.07, dotMod: -0.05, execMod: 0.04 },
 ];
 
 export const PRIMARY_TRAIT_REGISTRY: Map<string, TraitEffectSpec> = new Map(
@@ -110,14 +115,20 @@ export function resolveWeaknessSpec(weaknessName?: string | null): TraitEffectSp
   if (w.includes('short ball')) {
     return { id, name: weaknessName, category: 'weakness', triggerDeliveryFamilies: ['bouncer'], boundaryMod: -0.06, wicketRiskMod: 0.08, execMod: -0.05 };
   }
-  if (w.includes('swing') || w.includes('seam')) {
-    return { id, name: weaknessName, category: 'weakness', triggerDeliveryFamilies: ['swing', 'seam'], wicketRiskMod: 0.07, execMod: -0.05 };
+  if (w.includes('swing') || w.includes('seam') || w.includes('moving ball')) {
+    return { id, name: weaknessName, category: 'weakness', triggerDeliveryFamilies: ['swing', 'seam'], wicketRiskMod: 0.07, boundaryMod: -0.04, execMod: -0.05 };
+  }
+  if (w.includes('finger spin')) {
+    return { id, name: weaknessName, category: 'weakness', triggerBowlerTypes: ['spin'], boundaryMod: -0.05, dotMod: 0.05, wicketRiskMod: 0.06, execMod: -0.04 };
   }
   if (w.includes('spin') || w.includes('googly')) {
     return { id, name: weaknessName, category: 'weakness', triggerBowlerTypes: ['spin'], boundaryMod: -0.06, dotMod: 0.05, wicketRiskMod: 0.06, execMod: -0.04 };
   }
   if (w.includes('death') || w.includes('flat') || w.includes('small') || w.includes('dew') || w.includes('wet')) {
     return { id, name: weaknessName, category: 'weakness', phases: ['death', 'middle'], boundaryMod: 0.07, execMod: -0.04 };
+  }
+  if (w.includes('slow starter') && w.includes('spin')) {
+    return { id, name: weaknessName, category: 'weakness', phases: ['powerplay', 'middle'], triggerBowlerTypes: ['spin'], dotMod: 0.08, boundaryMod: -0.06, wicketRiskMod: 0.04, execMod: -0.04 };
   }
   if (w.includes('slow starter') || w.includes('early') || w.includes('cautious') || w.includes('dot-ball')) {
     return { id, name: weaknessName, category: 'weakness', phases: ['powerplay', 'middle'], dotMod: 0.06, boundaryMod: -0.04 };

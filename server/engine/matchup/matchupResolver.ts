@@ -66,6 +66,8 @@ export function resolveBatterBowlerMatchup(params: {
 
   const batIntel = getPlayerIntelligence(striker.id);
   const bowlIntel = getPlayerIntelligence(bowler.id);
+  const batProf = batIntel?.battingProfile;
+  const bowlProf = bowlIntel?.bowlingProfile;
 
   let boundaryDelta = 0;
   let dotDelta = 0;
@@ -89,9 +91,82 @@ export function resolveBatterBowlerMatchup(params: {
     wicketDelta += (batSec!.wicketRiskMod ?? 0) * 0.75;
   }
   if (doesTraitActivate(batWeak, phase, executedDelivery)) {
-    boundaryDelta += batWeak!.boundaryMod ?? 0;
-    dotDelta += batWeak!.dotMod ?? 0;
-    wicketDelta += batWeak!.wicketRiskMod ?? 0;
+    let applyWeakness = true;
+    let weaknessScale = 1.0;
+    if (batWeak!.name === 'Quality Finger Spin') {
+      const bs = (bowler.bowlingStyle || '').toLowerCase();
+      const isFingerSpin = bs.includes('offbreak') || bs.includes('off break') || bs.includes('orthodox');
+      const spinQuality = bowlProf?.spin ?? bowler.attributes.spin ?? 50;
+      applyWeakness = isFingerSpin && (spinQuality >= 75 || (bowler.overallRating ?? 70) >= 78);
+    } else if (batWeak!.name === 'Moving Ball Outside Off') {
+      const lineControl = bowlProf?.lineControl ?? bowler.attributes.control ?? 50;
+      applyWeakness = executedDelivery.spec.line === 'outside_off' && lineControl >= 72;
+    } else if (batWeak!.name.toLowerCase().includes('slow starter') && batWeak!.triggerBowlerTypes?.includes('spin')) {
+      const ballsFacedByStriker = recentDeliveries.filter(
+        (d) => d.inningsNumber === inningsNumber && d.strikerId === striker.id
+      ).length;
+      const spinQuality = bowlProf?.spin ?? bowler.attributes.spin ?? 50;
+      const isQualitySpinner = spinQuality >= 75 || (bowler.overallRating ?? 70) >= 78;
+      applyWeakness = phase !== 'death' && isQualitySpinner && ballsFacedByStriker < 12;
+      weaknessScale = Math.max(0.2, (12 - ballsFacedByStriker) / 12);
+    }
+    if (applyWeakness) {
+      boundaryDelta += (batWeak!.boundaryMod ?? 0) * weaknessScale;
+      dotDelta += (batWeak!.dotMod ?? 0) * weaknessScale;
+      wicketDelta += (batWeak!.wicketRiskMod ?? 0) * weaknessScale;
+    }
+  }
+
+  // Situational trait interactions
+  if (
+    phase === 'death' &&
+    (batPri?.name === 'Death-Over Finisher' || batPri?.name === 'Death-Over Finishing Keeper')
+  ) {
+    if (executedShot.shot.powerScale >= 0.95) {
+      boundaryDelta += 0.08;
+    }
+    if (executedDelivery.spec.family === 'yorker') {
+      boundaryDelta += 0.06;
+      wicketDelta -= 0.05;
+    }
+  }
+
+  // Situational trait interactions
+  if (
+    batPri?.name === 'Pull Shot Dominator' &&
+    (executedDelivery.spec.length === 'short' || executedDelivery.spec.length === 'back_of_length') &&
+    (executedShot.shot.id === 'pull' || executedShot.shot.id === 'lofted_pull' || executedShot.shot.id === 'hook')
+  ) {
+    boundaryDelta += 0.06;
+    wicketDelta -= 0.05;
+  }
+
+  if (batSec?.name === 'Pressure Performer') {
+    const recentInInnings = recentDeliveries.filter((d) => d.inningsNumber === inningsNumber);
+    const last3 = recentInInnings.slice(-3);
+    const recentDots = last3.filter((d) => d.runsBatter === 0 && d.runsExtras === 0 && !d.isWicket).length;
+    const recentWicket = recentInInnings.slice(-12).some((d) => d.isWicket);
+    if (recentDots >= 2 || recentWicket) {
+      boundaryDelta += 0.05;
+      dotDelta -= 0.04;
+      wicketDelta -= 0.03;
+    }
+  }
+
+  if (batPri?.name === 'Powerplay Enforcer') {
+    const ballsFacedByStriker = recentDeliveries.filter(
+      (d) => d.inningsNumber === inningsNumber && d.strikerId === striker.id
+    ).length;
+    if (ballsFacedByStriker >= 12) {
+      boundaryDelta += 0.06;
+      dotDelta -= 0.04;
+    }
+    if (
+      (executedDelivery.spec.length === 'full' || executedDelivery.spec.length === 'good') &&
+      (executedDelivery.spec.line === 'stumps' || executedDelivery.spec.line === 'leg_stump')
+    ) {
+      boundaryDelta += 0.04;
+    }
   }
 
   // Bowler traits
@@ -117,8 +192,6 @@ export function resolveBatterBowlerMatchup(params: {
   }
 
   // Multidimensional attribute matchups (context-aware, never unconditional OVR)
-  const batProf = batIntel?.battingProfile;
-  const bowlProf = bowlIntel?.bowlingProfile;
   if (batProf) {
     // Attacking shots leverage sixHittingAbility & boundaryFrequency
     if (executedShot.shot.powerScale >= 1.15) {

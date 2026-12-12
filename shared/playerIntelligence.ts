@@ -126,6 +126,8 @@ const PRIMARY_DESCRIPTIONS: Record<string, string> = {
   '360-Degree Shot-Maker': 'Manipulates field placements with inventive scoring angles behind square.',
   'Left-Hand Matchup Batter': 'Creates left-hand batting angle disruption against off-spin and leg-spin.',
   'Counterattacking Batter': 'Shifts momentum quickly with bold strokeplay when the bowling side is on top.',
+  'Pull Shot Dominator': 'Punishes short-pitched pace bowling with authoritative pull and hook shots.',
+  'Powerplay Enforcer': 'Dominates Powerplay attacks with powerful straight and leg-side hitting, then accelerates once set.',
   'Explosive Opening Keeper': 'Combines agile wicketkeeping with aggressive Powerplay boundary hitting.',
   'Powerplay Keeper-Batter': 'Offers wicketkeeping utility paired with brisk early-over strokeplay.',
   'Middle-Order Keeper-Batter': 'Provides reliable glovework alongside adaptable middle-order batting.',
@@ -178,6 +180,9 @@ const SECONDARY_DESCRIPTIONS: Record<string, string> = {
   'Powerplay Pinch Hitting': 'Provides aggressive boundary intent when used at the top in Powerplay.',
   'Left-Arm Angle Variation': 'Creates awkward angles across right-handed batters.',
   'Stump-to-Stump Accuracy': 'Targets the stumps relentlessly to punish any miss.',
+  'Pressure Performer': 'Counter-attacks decisively when the bowling side builds dot-ball or wicket pressure.',
+  'Spin-Sweeper': 'Uses authoritative sweep shots to disrupt spin bowlers and find leg-side boundaries.',
+  'Middle-Over Controller': 'Controls middle overs with calm defence, strike rotation, and calculated boundary selection.',
 };
 
 export function getTraitDescription(
