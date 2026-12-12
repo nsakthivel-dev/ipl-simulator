@@ -125,6 +125,12 @@ describe('Role-Specific Training, Recommendations & Cross-League Isolation', () 
       'Bowling All-rounder',
     ]);
 
+    // Generic 'Bowler' role from auction import (e.g. Jasprit Bumrah)
+    const genericFast = makeRolePlayer({ role: 'Bowler' as any, bowlingStyle: 'Right-arm Fast', battingRating: 25, bowlingRating: 95 });
+    expect(classifyPlayerTrainingProfile(genericFast).trainingRole).toBe('Fast Bowler');
+    expect(classifyPlayerTrainingProfile(genericFast).canBatTraining).toBe(false);
+    expect(classifyPlayerTrainingProfile(genericFast).canPaceTraining).toBe(true);
+
     // Wicketkeeper gets keeper drills; batter does not
     const wkProgs = getEligibleProgrammesForPlayer(roles[1]).map((p) => p.id);
     const batProgs = getEligibleProgrammesForPlayer(roles[0]).map((p) => p.id);

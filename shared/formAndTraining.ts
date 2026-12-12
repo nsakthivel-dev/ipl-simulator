@@ -531,10 +531,12 @@ export function getFormSkillMultiplier(form: number): number {
 export function getPrimaryTrainingCategory(
   role: PlayerRole | string,
   battingRating = 65,
-  bowlingRating = 50
+  bowlingRating = 50,
+  bowlingStyle?: BowlingStyle | string | null
 ): TrainingCategory {
-  if (role === 'Fast Bowler' || role === 'Spin Bowler') return 'bowling';
-  if (role === 'All-rounder') return bowlingRating > battingRating + 4 ? 'bowling' : 'batting';
+  const prof = classifyPlayerTrainingProfile({ role, bowlingStyle, battingRating, bowlingRating });
+  if (!prof.canBatTraining && (prof.canPaceTraining || prof.canSpinTraining)) return 'bowling';
+  if (prof.trainingRole === 'Bowling All-rounder') return 'bowling';
   return 'batting';
 }
 
@@ -575,11 +577,12 @@ export function classifyPlayerTrainingProfile(player: {
   const hasValidBowling = Boolean(
     player.bowlingStyle && player.bowlingStyle !== 'None' && (hasPace || spinSubtype !== null)
   );
-  const isKeeper = rLower.includes('wicketkeeper') || rLower.includes('keeper');
-  const isAllRounder = rLower.includes('all-rounder') || rLower.includes('allrounder');
-  const isFastRole = rLower.includes('fast');
-  const isSpinRole = rLower.includes('spin');
-  const isBatterRole = !isAllRounder && !isKeeper && !isFastRole && !isSpinRole && (rLower.includes('batter') || rLower.includes('opener') || rLower.includes('finisher'));
+  const isKeeper = rLower.includes('wicketkeeper') || rLower.includes('keeper') || rLower === 'wk';
+  const isAllRounder = rLower.includes('all-rounder') || rLower.includes('allrounder') || rLower.includes('all rounder');
+  const isGenericBowler = !isAllRounder && rLower.includes('bowl');
+  const isFastRole = rLower.includes('fast') || (isGenericBowler && (hasPace || spinSubtype === null));
+  const isSpinRole = rLower.includes('spin') || (isGenericBowler && spinSubtype !== null);
+  const isBatterRole = !isAllRounder && !isKeeper && !isFastRole && !isSpinRole && (rLower.includes('batter') || rLower.includes('batsman') || rLower.includes('opener') || rLower.includes('finisher'));
 
   let trainingRole: TrainingRoleClassification = 'Specialist Batter';
   if (isKeeper) {

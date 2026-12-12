@@ -48,6 +48,7 @@ import {
   computeTrainingOutcome,
   rollRealisticTrainingOutcome,
   getPrimaryTrainingCategory,
+  classifyPlayerTrainingProfile,
   getEligibleProgrammesForPlayer,
   type TrainingCategory,
   type TrainingDifficulty,
@@ -856,13 +857,29 @@ export async function runAITrainingForFixture(
   const pitch = cond?.pitchType || 'balanced';
 
   const batters = rows
-    .filter((r) => getPrimaryTrainingCategory(r.p.role, r.p.battingRating, r.p.bowlingRating) === 'batting')
+    .filter((r) => {
+      const prof = classifyPlayerTrainingProfile({
+        role: r.p.role,
+        bowlingStyle: r.p.bowlingStyle,
+        battingRating: r.sp.battingRating ?? r.p.battingRating,
+        bowlingRating: r.sp.bowlingRating ?? r.p.bowlingRating,
+      });
+      return prof.canBatTraining && getPrimaryTrainingCategory(r.p.role, r.p.battingRating, r.p.bowlingRating, r.p.bowlingStyle) === 'batting';
+    })
     .filter((r) => (r.sp.workload ?? 0) < 75)
     .sort((a, b) => (a.sp.workload ?? 0) - (b.sp.workload ?? 0) || b.p.overallRating - a.p.overallRating)
     .slice(0, MAX_TRAINING_BATTERS);
 
   const bowlers = rows
-    .filter((r) => getPrimaryTrainingCategory(r.p.role, r.p.battingRating, r.p.bowlingRating) === 'bowling')
+    .filter((r) => {
+      const prof = classifyPlayerTrainingProfile({
+        role: r.p.role,
+        bowlingStyle: r.p.bowlingStyle,
+        battingRating: r.sp.battingRating ?? r.p.battingRating,
+        bowlingRating: r.sp.bowlingRating ?? r.p.bowlingRating,
+      });
+      return (prof.canPaceTraining || prof.canSpinTraining) && getPrimaryTrainingCategory(r.p.role, r.p.battingRating, r.p.bowlingRating, r.p.bowlingStyle) === 'bowling';
+    })
     .filter((r) => (r.sp.workload ?? 0) < 75)
     .sort((a, b) => (a.sp.workload ?? 0) - (b.sp.workload ?? 0) || b.p.overallRating - a.p.overallRating)
     .slice(0, MAX_TRAINING_BOWLERS);
