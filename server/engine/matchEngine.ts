@@ -376,8 +376,33 @@ export function simulateNextBall(
   const ballInOver = (innings.legalBalls % 6) + 1;
   const phase = getPhase(over, rules.powerplayOvers, rules.oversPerInnings);
 
-  const striker = ctx.playersById.get(innings.strikerId!)!;
-  const nonStriker = ctx.playersById.get(innings.nonStrikerId!)!;
+  let striker = innings.strikerId ? ctx.playersById.get(innings.strikerId) : undefined;
+  if (!striker) {
+    const fallbackStrikerRow = innings.battingCard.find(
+      (r) => !r.isOut && r.playerId !== innings.nonStrikerId && ctx.playersById.has(r.playerId)
+    );
+    if (fallbackStrikerRow) {
+      innings.strikerId = fallbackStrikerRow.playerId;
+      striker = ctx.playersById.get(fallbackStrikerRow.playerId);
+    }
+  }
+  if (!striker) {
+    throw new Error(`Active striker (${innings.strikerId ?? 'none'}) could not be resolved in match context.`);
+  }
+
+  let nonStriker = innings.nonStrikerId ? ctx.playersById.get(innings.nonStrikerId) : undefined;
+  if (!nonStriker) {
+    const fallbackNonStrikerRow = innings.battingCard.find(
+      (r) => !r.isOut && r.playerId !== striker!.id && ctx.playersById.has(r.playerId)
+    );
+    if (fallbackNonStrikerRow) {
+      innings.nonStrikerId = fallbackNonStrikerRow.playerId;
+      nonStriker = ctx.playersById.get(fallbackNonStrikerRow.playerId);
+    }
+  }
+  if (!nonStriker) {
+    throw new Error(`Active non-striker (${innings.nonStrikerId ?? 'none'}) could not be resolved in match context.`);
+  }
 
   // Ensure active bowling end & currentBowlerId always pass the central eligibility validator
   const activeEnd: 1 | 2 = innings.activeBowlingEnd ?? (over % 2 === 0 ? 1 : 2);
@@ -423,7 +448,10 @@ export function simulateNextBall(
     }
   }
 
-  const bowler = ctx.playersById.get(innings.currentBowlerId!)!;
+  const bowler = innings.currentBowlerId ? ctx.playersById.get(innings.currentBowlerId) : undefined;
+  if (!bowler) {
+    throw new Error(`Active bowler (${innings.currentBowlerId ?? 'none'}) could not be resolved in match context.`);
+  }
 
   const sequence = (nextState.recentDeliveries.at(-1)?.sequence ?? 0) + 1;
   const rng = new SeededRNG(`${nextState.seed}:seq:${sequence}`);
@@ -785,9 +813,9 @@ export function simulateNextBall(
           dismissalType = 'Caught';
           const catchers = bowlingSetup.xiPlayers.filter((p) => p.id !== bowler.id);
           const catcher = rng.pick(catchers.length > 0 ? catchers : bowlingSetup.xiPlayers);
-          fielderId = catcher.id;
+          fielderId = catcher?.id ?? bowler.id;
           shotDistance = 0.65;
-          commentary = `WICKET! ${striker.name} skies a ${deliverySpec.name.toLowerCase()} and ${catcher.name} takes a sharp catch off ${bowler.name}!`;
+          commentary = `WICKET! ${striker.name} skies a ${deliverySpec.name.toLowerCase()} and ${catcher?.name ?? bowler.name} takes a sharp catch off ${bowler.name}!`;
         }
       } else if (wkRoll < bowledCutoff) {
         dismissalType = 'Bowled';
@@ -804,8 +832,8 @@ export function simulateNextBall(
       } else if (wkRoll < 0.99) {
         dismissalType = 'Run out';
         const f = rng.pick(bowlingSetup.xiPlayers);
-        fielderId = f.id;
-        commentary = `RUN OUT! Direct hit from ${f.name} sends ${striker.name} packing!`;
+        fielderId = f?.id ?? bowler.id;
+        commentary = `RUN OUT! Direct hit from ${f?.name ?? bowler.name} sends ${striker.name} packing!`;
       } else {
         dismissalType = 'Hit wicket';
         commentary = `HIT WICKET! Unfortunate end for ${striker.name}, clips the stumps!`;
@@ -936,8 +964,8 @@ export function simulateNextBall(
         wicketNumber: innings.wickets + 1,
         batter1Id: nextBatterRow.playerId,
         batter1Name: nextBatterRow.name,
-        batter2Id: nonStriker.id,
-        batter2Name: nonStriker.name,
+        batter2Id: nonStriker?.id ?? innings.nonStrikerId ?? '',
+        batter2Name: nonStriker?.name ?? '',
         runs: 0,
         balls: 0,
       });

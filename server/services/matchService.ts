@@ -157,9 +157,9 @@ async function buildTeamSetup(
     franchiseId,
     xiPlayers,
     battingOrder,
-    captainId: captainId || xiPlayers[0].id,
-    viceCaptainId: viceCaptainId || xiPlayers[1].id,
-    wicketkeeperId: wicketkeeperId || xiPlayers[0].id,
+    captainId: captainId || xiPlayers[0]?.id || '',
+    viceCaptainId: viceCaptainId || xiPlayers[1]?.id || xiPlayers[0]?.id || '',
+    wicketkeeperId: wicketkeeperId || xiPlayers[0]?.id || '',
     tactics,
     isAI: Boolean(part?.isAI),
   };
@@ -413,6 +413,85 @@ export async function startOrGetMatch(
   const existingMatches = await db.select().from(matches).where(eq(matches.fixtureId, fixtureId));
   if (existingMatches[0]) {
     const restored = existingMatches[0].stateSnapshot as unknown as LiveMatchState;
+
+    // Ensure playersById and team setups contain every player referenced in the persisted match snapshot
+    // (guards against AI XI re-selection or squad/XI edits after match start causing undefined.id crashes).
+    const referencedIds = new Set<string>();
+    const teamCardIds: Record<string, Set<string>> = {
+      [homeSetup.franchiseId]: new Set<string>(),
+      [awaySetup.franchiseId]: new Set<string>(),
+    };
+    for (const innItem of [restored.innings1, restored.innings2]) {
+      if (!innItem) continue;
+      for (const b of innItem.battingCard || []) {
+        referencedIds.add(b.playerId);
+        teamCardIds[innItem.battingFranchiseId]?.add(b.playerId);
+      }
+      for (const bw of innItem.bowlingCard || []) {
+        referencedIds.add(bw.playerId);
+        teamCardIds[innItem.bowlingFranchiseId]?.add(bw.playerId);
+      }
+      if (innItem.strikerId) {
+        referencedIds.add(innItem.strikerId);
+        teamCardIds[innItem.battingFranchiseId]?.add(innItem.strikerId);
+      }
+      if (innItem.nonStrikerId) {
+        referencedIds.add(innItem.nonStrikerId);
+        teamCardIds[innItem.battingFranchiseId]?.add(innItem.nonStrikerId);
+      }
+      if (innItem.currentBowlerId) {
+        referencedIds.add(innItem.currentBowlerId);
+        teamCardIds[innItem.bowlingFranchiseId]?.add(innItem.currentBowlerId);
+      }
+      if (innItem.end1BowlerId) {
+        referencedIds.add(innItem.end1BowlerId);
+        teamCardIds[innItem.bowlingFranchiseId]?.add(innItem.end1BowlerId);
+      }
+      if (innItem.end2BowlerId) {
+        referencedIds.add(innItem.end2BowlerId);
+        teamCardIds[innItem.bowlingFranchiseId]?.add(innItem.end2BowlerId);
+      }
+      if (innItem.lastBowlerId) {
+        referencedIds.add(innItem.lastBowlerId);
+        teamCardIds[innItem.bowlingFranchiseId]?.add(innItem.lastBowlerId);
+      }
+    }
+
+    const missingAny = Array.from(referencedIds).some((id) => !playersById.has(id));
+    if (missingAny) {
+      const [homeSquad, awaySquad] = await Promise.all([
+        getSquadPlayersForFranchise(fx.leagueId, fx.homeFranchiseId),
+        getSquadPlayersForFranchise(fx.leagueId, fx.awayFranchiseId),
+      ]);
+      const homePool = new Map(homeSquad.players.map((p) => [p.id, p]));
+      const awayPool = new Map(awaySquad.players.map((p) => [p.id, p]));
+
+      for (const pid of teamCardIds[homeSetup.franchiseId] ?? []) {
+        const p = playersById.get(pid) ?? homePool.get(pid);
+        if (p) {
+          playersById.set(p.id, p);
+          if (!homeSetup.xiPlayers.some((x) => x.id === p.id)) {
+            homeSetup.xiPlayers.push(p);
+          }
+          if (!homeSetup.battingOrder.includes(p.id)) {
+            homeSetup.battingOrder.push(p.id);
+          }
+        }
+      }
+      for (const pid of teamCardIds[awaySetup.franchiseId] ?? []) {
+        const p = playersById.get(pid) ?? awayPool.get(pid);
+        if (p) {
+          playersById.set(p.id, p);
+          if (!awaySetup.xiPlayers.some((x) => x.id === p.id)) {
+            awaySetup.xiPlayers.push(p);
+          }
+          if (!awaySetup.battingOrder.includes(p.id)) {
+            awaySetup.battingOrder.push(p.id);
+          }
+        }
+      }
+    }
+
     const inn = restored.currentInnings === 1 ? restored.innings1 : restored.innings2;
     if (inn && restored.status !== 'completed') {
       const over = Math.floor(inn.legalBalls / 6);
