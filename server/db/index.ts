@@ -1,8 +1,25 @@
 import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
+import dns from 'dns';
 import fs from 'fs';
 import path from 'path';
 import * as schema from './schema.js';
+
+dns.setDefaultResultOrder('ipv4first');
+
+function ipv4FirstLookup(
+  hostname: string,
+  options: dns.LookupOneOptions | dns.LookupAllOptions,
+  callback: (err: NodeJS.ErrnoException | null, address: string | dns.LookupAddress[], family?: number) => void
+) {
+  dns.lookup(hostname, { ...(options as any), family: 4 }, (err, address, family) => {
+    if (!err && address) {
+      callback(null, address, family);
+      return;
+    }
+    dns.lookup(hostname, options as any, callback as any);
+  });
+}
 
 export type AppDatabase = ReturnType<typeof drizzlePg<typeof schema>>;
 
@@ -22,6 +39,7 @@ export async function getDb(): Promise<AppDatabase> {
     pgPool = new pg.Pool({
       connectionString: databaseUrl,
       ssl: databaseUrl.includes('localhost') || databaseUrl.includes('127.0.0.1') ? false : { rejectUnauthorized: false },
+      ...( { lookup: ipv4FirstLookup } as Record<string, unknown> ),
     });
     dbInstance = drizzlePg(pgPool, { schema });
     return dbInstance;

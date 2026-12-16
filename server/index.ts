@@ -1,4 +1,6 @@
 import 'dotenv/config';
+import dns from 'dns';
+dns.setDefaultResultOrder('ipv4first');
 import http from 'http';
 import { Server as SocketIOServer } from 'socket.io';
 import { createApp } from './app.js';
@@ -23,7 +25,14 @@ async function main() {
   });
 
   ensureSeeded().catch((err) => {
-    logError('Database seed failed during startup', err);
+    if ((err as NodeJS.ErrnoException)?.code === 'ENETUNREACH') {
+      logError(
+        'Database connection failed with ENETUNREACH (IPv6 unreachable). If using Supabase direct connection (db.*.supabase.co), switch DATABASE_URL in Render to the IPv4 Session Pooler URL.',
+        err
+      );
+    } else {
+      logError('Database seed failed during startup', err);
+    }
     process.exit(1);
   });
 }
